@@ -82,6 +82,7 @@ pub fn run() {
             notify::notify,
             visor::visor_problem,
             visor::visor_toggle,
+            visor::visor_leave,
             quit::quit,
         ])
         .on_page_load(|webview, page| {
@@ -96,7 +97,10 @@ pub fn run() {
             // keeps the page, and with it every terminal's screen.
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.app_handle().hide();
+                let app = window.app_handle();
+                if !visor::close(app) {
+                    let _ = app.hide();
+                }
             }
             WindowEvent::Focused(false) => visor::lost_focus(window.app_handle()),
             _ => {}
@@ -105,7 +109,10 @@ pub fn run() {
         .expect("Histone could not start")
         .run(|app, event| match event {
             RunEvent::Ready => quit::start(app),
-            RunEvent::Reopen { .. } => show_window(app),
+            RunEvent::Reopen { .. } => {
+                visor::leave(app);
+                show_window(app);
+            }
             RunEvent::Exit => {
                 app.state::<Terminals>().shutdown();
                 app.state::<Ports>().shutdown();
@@ -120,6 +127,8 @@ fn show_window(app: &AppHandle) {
     let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
+        // A window that isn't there can't get the focus.
+        let _ = window.show();
         let _ = window.set_focus();
     }
 }

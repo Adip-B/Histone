@@ -113,7 +113,7 @@ Folders are seen from the file. Histone looks for the file in the folders of the
 
 ### Visor
 
-⌥` slides Histone down from the top of the screen, from any app, and up again. It shows the Terminal, and goes away when you click in another app. Settings has another shortcut, or none. It needs no special permission.
+⌥` slides Histone down from the top of the screen, from any app, and up again. It shows the Terminal, and goes away when you click in another app. “leave visor” at the bottom, or a click on the Dock icon, turns it back into the usual window; the red button closes it. Settings has another shortcut, or none. It needs no special permission.
 
 ### Drawing
 

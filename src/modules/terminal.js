@@ -85,6 +85,7 @@ const TEMPLATE = `
     <span class="terminal-note" data-ref="note" role="status"></span>
     <span class="terminal-result" data-ref="result"></span>
     <span class="terminal-gap"></span>
+    <button class="line-button terminal-leave" data-ref="leaveButton" type="button" title="Back to the usual window">leave visor</button>
     <button class="line-button" data-ref="hiddenButton" type="button" title="Lines answered with 304. Click to show them" hidden></button>
     <button class="line-button" data-ref="splitButton" type="button" aria-label="Split" title="Split: a second shell beside this one (⌘D), or below it (⇧⌘D)">${ICONS.split}</button>
     <button class="line-button" data-ref="portsButton" type="button" aria-label="Ports" title="Open ports" aria-expanded="false">${ICONS.ports}ports<span class="count" data-ref="portsCount" hidden></span></button>
@@ -187,6 +188,7 @@ function build() {
     },
   });
   refs.portsButton.addEventListener('click', portManager.toggle);
+  refs.leaveButton.addEventListener('click', () => invoke('visor_leave').catch(console.error));
 
   new ResizeObserver(fitActive).observe(refs.panes);
   sight = new IntersectionObserver(noticeSight);

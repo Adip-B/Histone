@@ -2,7 +2,9 @@
 //! the top of the screen, and up again.
 //!
 //! It is the same window as always, because its page holds the terminals. So its old
-//! place is kept and given back to it when the visor goes.
+//! place is kept, and `leave` gives it back however the visor ends: with the shortcut,
+//! by turning to another app, by closing or hiding the window, with a click on the Dock
+//! icon, or because Histone has to ask something.
 
 use std::cell::Cell;
 use std::ffi::CStr;
@@ -23,11 +25,17 @@ const UP_EVENT: &str = "visor:up";
 const SECONDS: f64 = 0.16;
 /// Of the screen, until the user makes it higher or lower.
 const HEIGHT: f64 = 0.5;
+/// So long after the window, the app knows as well that it isn't in front. Hiding it
+/// takes as long.
+const SETTLE: f64 = 0.06;
 
 /// From <AppKit/NSWindow.h>.
 const FULL_SCREEN: usize = 1 << 14;
 const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+const WITH_FULL_SCREEN: usize = 1 << 7;
 const BESIDE_FULL_SCREEN: usize = 1 << 8;
+/// The yellow and the green button.
+const OTHER_BUTTONS: [usize; 2] = [1, 2];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
@@ -44,13 +52,44 @@ struct Before {
     frame: Rect,
     behavior: usize,
     was_visible: bool,
+    /// Histone itself was in front.
+    was_active: bool,
+    /// The process of the app that was in front.
+    front: i32,
+}
+
+/// What becomes of the window once it has slid up.
+#[derive(Debug, PartialEq)]
+enum After {
+    /// Back in its place, in front as before.
+    Stay,
+    /// Back in its place, behind the app that is in front now.
+    Behind,
+    /// The same, but the app that was in front has to get the keyboard first.
+    HandBack,
+    /// Out of sight until Histone is opened again.
+    Hide,
+}
+
+impl Before {
+    fn after(&self, is_active: bool) -> After {
+        match (self.was_visible, is_active) {
+            (false, _) => After::Hide,
+            (true, false) => After::Behind,
+            (true, true) if self.was_active => After::Stay,
+            (true, true) => After::HandBack,
+        }
+    }
 }
 
 // AppKit is only for the main thread, and so is this.
 thread_local! {
+    /// Set as long as the window is a visor.
     static BEFORE: Cell<Option<Before>> = const { Cell::new(None) };
     /// On its way up.
     static IS_LEAVING: Cell<bool> = const { Cell::new(false) };
+    /// Counts the visors, so that what was planned for one doesn't end the next.
+    static TURN: Cell<u32> = const { Cell::new(0) };
     static SHARE: Cell<f64> = const { Cell::new(HEIGHT) };
 }
 
@@ -76,6 +115,9 @@ pub fn set_shortcut(app: &AppHandle, shortcut: &str) {
     let shortcuts = app.global_shortcut();
     let _ = shortcuts.unregister_all();
     let result = if shortcut.is_empty() {
+        // Without it, the visor would have lost its way out.
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || leave(&handle));
         Ok(())
     } else {
         shortcuts.register(shortcut)
@@ -103,13 +145,90 @@ pub fn visor_toggle(app: AppHandle) {
     });
 }
 
-/// The visor goes when the user turns to another app.
-pub fn lost_focus(app: &AppHandle) {
-    // SAFETY: Window events come on the main thread.
-    let is_active = unsafe { ask(application(), c"isActive") };
-    if BEFORE.get().is_some() && !is_active {
-        slide_up(app);
+/// Turns the visor back into the window it was, and leaves that in front.
+#[tauri::command(async)]
+pub fn visor_leave(app: AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        leave(&handle);
+        show_window(&handle);
+    });
+}
+
+/// The window is no visor any more, at once and wherever it was. It has its old place,
+/// but isn't shown or hidden. Does nothing if there is no visor.
+pub fn leave(app: &AppHandle) {
+    let Some(before) = BEFORE.take() else {
+        return;
+    };
+    IS_LEAVING.set(false);
+    TURN.set(TURN.get() + 1);
+    if let Some(window) = window::handle(app) {
+        // SAFETY: On the main thread, with the documented signatures.
+        unsafe {
+            set_number(window, c"setCollectionBehavior:", before.behavior);
+            show_buttons(window, true);
+            // Ends the slide, which would go on moving it.
+            glide(window, before.frame, 0.0);
+            place(window, before.frame);
+            window::keep_frame(window, true);
+        }
     }
+    let _ = app.emit(UP_EVENT, ());
+}
+
+/// The red button closes the visor, and Histone with it. Says whether there was one.
+pub fn close(app: &AppHandle) -> bool {
+    let Some(before) = BEFORE.get() else {
+        return false;
+    };
+    BEFORE.set(Some(Before {
+        was_visible: false,
+        ..before
+    }));
+    slide_up(app);
+    true
+}
+
+/// The visor goes when the user turns to another app, or hides or minimizes it.
+pub fn lost_focus(app: &AppHandle) {
+    if BEFORE.get().is_none() {
+        return;
+    }
+    // The window hears of it before the app does.
+    later(app, SETTLE, |app| {
+        let Some(window) = window::handle(app) else {
+            return;
+        };
+        // SAFETY: On the main thread, with the documented signatures.
+        let (is_active, is_seen) = unsafe {
+            let application = application();
+            (
+                ask(application, c"isActive"),
+                ask(window, c"isVisible") && !ask(application, c"isHidden"),
+            )
+        };
+        if !is_seen {
+            leave(app);
+        } else if !is_active {
+            slide_up(app);
+        }
+    });
+}
+
+/// Runs it on the main thread, unless this visor has ended by then.
+fn later(app: &AppHandle, seconds: f64, run: fn(&AppHandle)) {
+    let turn = TURN.get();
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs_f64(seconds));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if TURN.get() == turn && BEFORE.get().is_some() {
+                run(&handle);
+            }
+        });
+    });
 }
 
 fn slide_down(app: &AppHandle) {
@@ -119,9 +238,11 @@ fn slide_down(app: &AppHandle) {
     // SAFETY: On the main thread, with the documented signatures.
     unsafe {
         let number: extern "C" fn(Object, Selector) -> usize = transmute(objc_msgSend as *const ());
+        let application = application();
+        let was_active = ask(application, c"isActive");
         if number(window, selector(c"styleMask")) & FULL_SCREEN != 0 {
             // It can't leave its own space. So it only comes and goes.
-            if ask(application(), c"isActive") {
+            if was_active {
                 let _ = app.hide();
             } else {
                 show_window(app);
@@ -137,24 +258,27 @@ fn slide_down(app: &AppHandle) {
         let (above, below) = places(room, SHARE.get());
 
         let behavior = number(window, selector(c"collectionBehavior"));
-        let is_hidden = ask(application(), c"isHidden");
         BEFORE.set(Some(Before {
             frame: rect(window, c"frame"),
             behavior,
-            was_visible: ask(window, c"isVisible") && !is_hidden,
+            was_visible: ask(window, c"isVisible") && !ask(application, c"isHidden"),
+            was_active,
+            front: process(send(workspace(), c"frontmostApplication")),
         }));
+        TURN.set(TURN.get() + 1);
         window::keep_frame(window, false);
         allow_any_place(window);
         set_number(
             window,
             c"setCollectionBehavior:",
-            behavior | MOVE_TO_ACTIVE_SPACE | BESIDE_FULL_SCREEN,
+            behavior & !WITH_FULL_SCREEN | MOVE_TO_ACTIVE_SPACE | BESIDE_FULL_SCREEN,
         );
+        show_buttons(window, false);
         give(window, c"orderOut:", std::ptr::null_mut());
         place(window, above);
         let _ = app.emit(DOWN_EVENT, ());
         show_window(app);
-        glide(window, below);
+        glide(window, below, SECONDS);
     }
 }
 
@@ -176,34 +300,38 @@ fn slide_up(app: &AppHandle) {
             y: frame.y + frame.height,
             ..frame
         };
-        glide(window, above);
+        glide(window, above, SECONDS);
     }
-    let handle = app.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_secs_f64(SECONDS + 0.02));
-        let app = handle.clone();
-        let _ = handle.run_on_main_thread(move || put_back(&app));
-    });
+    later(app, SECONDS + 0.02, put_back);
 }
 
 /// Gives the window its old place while nobody can see it.
 fn put_back(app: &AppHandle) {
-    IS_LEAVING.set(false);
-    let (Some(before), Some(window)) = (BEFORE.take(), window::handle(app)) else {
+    let (Some(before), Some(window)) = (BEFORE.get(), window::handle(app)) else {
         return;
     };
-    // Also hands the keyboard back to the app that had it.
-    let _ = app.hide();
     // SAFETY: On the main thread, with the documented signatures.
     unsafe {
-        set_number(window, c"setCollectionBehavior:", before.behavior);
-        place(window, before.frame);
-        window::keep_frame(window, true);
-        if before.was_visible {
-            send(application(), c"unhideWithoutActivation");
+        let application = application();
+        match before.after(ask(application, c"isActive")) {
+            After::Stay => leave(app),
+            // First to the back, so that it doesn't flash up over the other windows.
+            After::Behind => {
+                give(window, c"orderBack:", std::ptr::null_mut());
+                leave(app);
+            }
+            After::HandBack => {
+                give(window, c"orderBack:", std::ptr::null_mut());
+                leave(app);
+                activate(before.front);
+            }
+            // If it moved before macOS has hidden it, that would show it again.
+            After::Hide => {
+                let _ = app.hide();
+                later(app, SETTLE, leave);
+            }
         }
     }
-    let _ = app.emit(UP_EVENT, ());
 }
 
 /// Out of sight above the room there is, and at the top of it.
@@ -248,6 +376,43 @@ unsafe fn allow_any_place(window: Object) {
     add_method(window, NAME, method as *const (), TYPES);
 }
 
+unsafe fn workspace() -> Object {
+    send(class(c"NSWorkspace"), c"sharedWorkspace")
+}
+
+/// Of an NSRunningApplication. Without one, no process has this number.
+unsafe fn process(app: Object) -> i32 {
+    if app.is_null() {
+        return -1;
+    }
+    let read: extern "C" fn(Object, Selector) -> i32 = transmute(objc_msgSend as *const ());
+    read(app, selector(c"processIdentifier"))
+}
+
+/// Puts another app in front, if it is still there.
+unsafe fn activate(process: i32) {
+    let find: extern "C" fn(Object, Selector, i32) -> Object = transmute(objc_msgSend as *const ());
+    let name = selector(c"runningApplicationWithProcessIdentifier:");
+    let other = find(class(c"NSRunningApplication"), name, process);
+    if other.is_null() {
+        return;
+    }
+    // Since macOS 14, an app only gets to the front if the one in front agrees.
+    let yields = c"yieldActivationToApplication:";
+    let understands: extern "C" fn(Object, Selector, Selector) -> bool =
+        transmute(objc_msgSend as *const ());
+    if understands(
+        application(),
+        selector(c"respondsToSelector:"),
+        selector(yields),
+    ) {
+        give(application(), yields, other);
+    }
+    let activate: extern "C" fn(Object, Selector, usize) -> bool =
+        transmute(objc_msgSend as *const ());
+    activate(other, selector(c"activateWithOptions:"), 0);
+}
+
 unsafe fn application() -> Object {
     send(class(c"NSApplication"), c"sharedApplication")
 }
@@ -282,17 +447,27 @@ unsafe fn place(window: Object, frame: Rect) {
     set(window, selector(c"setFrame:display:"), frame, true);
 }
 
+/// In the visor there is only the red one: it can't be minimized or fill the screen.
+unsafe fn show_buttons(window: Object, is_wanted: bool) {
+    let button: extern "C" fn(Object, Selector, usize) -> Object =
+        transmute(objc_msgSend as *const ());
+    let hide: extern "C" fn(Object, Selector, bool) = transmute(objc_msgSend as *const ());
+    for kind in OTHER_BUTTONS {
+        let button = button(window, selector(c"standardWindowButton:"), kind);
+        hide(button, selector(c"setHidden:"), !is_wanted);
+    }
+}
+
 /// Moves it there without drawing its content again.
-unsafe fn glide(window: Object, frame: Rect) {
+unsafe fn glide(window: Object, frame: Rect, seconds: f64) {
     let context = class(c"NSAnimationContext");
     send(context, c"beginGrouping");
     let set: extern "C" fn(Object, Selector, f64) = transmute(objc_msgSend as *const ());
-    let workspace = send(class(c"NSWorkspace"), c"sharedWorkspace");
-    let is_calm = ask(workspace, c"accessibilityDisplayShouldReduceMotion");
+    let is_calm = ask(workspace(), c"accessibilityDisplayShouldReduceMotion");
     set(
         send(context, c"currentContext"),
         selector(c"setDuration:"),
-        if is_calm { 0.0 } else { SECONDS },
+        if is_calm { 0.0 } else { seconds },
     );
     place(send(window, c"animator"), frame);
     send(context, c"endGrouping");
@@ -320,5 +495,29 @@ mod tests {
         assert_eq!(above.y, 923.0);
         assert_eq!(above.height, below.height);
         assert_eq!(places(room, 1.0).1, room);
+    }
+
+    #[test]
+    fn leaves_the_window_as_it_was() {
+        let after = |was_visible, was_active, is_active| {
+            let before = Before {
+                frame: Rect::default(),
+                behavior: 0,
+                was_visible,
+                was_active,
+                front: 0,
+            };
+            before.after(is_active)
+        };
+        // Called over another app, and sent away with the shortcut.
+        assert_eq!(after(true, false, true), After::HandBack);
+        // The user went on to another app.
+        assert_eq!(after(true, false, false), After::Behind);
+        assert_eq!(after(true, true, false), After::Behind);
+        // Tried out from the settings: there is no other app to go back to.
+        assert_eq!(after(true, true, true), After::Stay);
+        // Histone was hidden before, or its red button was pressed.
+        assert_eq!(after(false, false, true), After::Hide);
+        assert_eq!(after(false, true, false), After::Hide);
     }
 }

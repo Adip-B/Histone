@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::modules::terminal::Terminals;
 use crate::objc::{add_method, class, objc_msgSend, selector, send, Object, Selector};
-use crate::show_window;
+use crate::{show_window, visor};
 
 /// Carries what is running.
 const QUIT_EVENT: &str = "terminal:quit";
@@ -76,6 +76,9 @@ extern "C" fn should_terminate(_: Object, _: Selector, _: Object) -> usize {
         terminals.running()
     };
     let has_question = !running.is_empty();
+    if has_question {
+        visor::leave(app);
+    }
     if app.emit(QUIT_EVENT, running).is_err() {
         return TERMINATE_NOW;
     }

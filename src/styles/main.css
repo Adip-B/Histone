@@ -2073,7 +2073,7 @@ button.lyrics-line:hover {
   }
 }
 
-/* The visor has all of the window for the terminal. Only the traffic lights stay. */
+/* The visor has all of the window for the terminal. Only the red button stays. */
 :root[data-visor] .sidebar {
   display: none;
 }
@@ -2084,6 +2084,10 @@ button.lyrics-line:hover {
 
 :root[data-visor][data-vertical-tabs] .terminal-heading {
   padding-left: 80px;
+}
+
+:root:not([data-visor]) .terminal-leave {
+  display: none;
 }
 
 /* ----------------------------------------------------------------- Ports */

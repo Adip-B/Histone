@@ -13,7 +13,6 @@ pub type Selector = *const c_void;
 extern "C" {
     fn objc_getClass(name: *const c_char) -> Object;
     fn sel_registerName(name: *const c_char) -> Selector;
-    fn object_getClass(object: Object) -> Object;
     fn class_getSuperclass(class: Object) -> Object;
     fn class_getMethodImplementation(class: Object, name: Selector) -> *const ();
     fn class_addMethod(
@@ -45,7 +44,7 @@ pub fn selector(name: &CStr) -> Selector {
 /// `types` has to describe `method`, which takes the object and the selector first.
 pub unsafe fn add_method(object: Object, message: &CStr, method: *const (), types: &CStr) {
     class_addMethod(
-        object_getClass(object),
+        send(object, c"class"),
         selector(message),
         method,
         types.as_ptr(),
@@ -54,10 +53,14 @@ pub unsafe fn add_method(object: Object, message: &CStr, method: *const (), type
 
 /// What the class above that of an object does with a message.
 ///
+/// While something observes an object, macOS puts a class of its own in between. The
+/// object itself still names the usual one, or a method from `add_method` would find
+/// itself here, again and again.
+///
 /// # Safety
 /// The object has to exist.
 pub unsafe fn inherited(object: Object, message: Selector) -> *const () {
-    class_getMethodImplementation(class_getSuperclass(object_getClass(object)), message)
+    class_getMethodImplementation(class_getSuperclass(send(object, c"class")), message)
 }
 
 /// Sends a message that takes nothing and gives back an object.
