@@ -23,12 +23,21 @@ const REMEMBERED = 'home-scene';
 const FRAME_MS = 50;
 const CHANGE_SECONDS = 0.7;
 
-const isStill = matchMedia('(prefers-reduced-motion: reduce)');
+const wantsLessMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
-/** `onCaption` hears what is going on, whenever that is something else. */
-export function createPicture({ onCaption = () => {} } = {}) {
+const following = (scene) => SCENES[(SCENES.indexOf(scene) + 1) % SCENES.length];
+
+/**
+ * `kind` is "last" for the scene that was there last, "new" for the one after it, or
+ * "still" for a picture. `onCaption` hears what is going on, whenever that is something else.
+ */
+export function createPicture({ kind = 'last', onCaption = () => {} } = {}) {
   const stage = createStage();
-  let scene = SCENES.find(({ id }) => id === localStorage.getItem(REMEMBERED)) ?? SCENES[0];
+  const isStill = () => kind === 'still' || wantsLessMotion.matches;
+  let scene = SCENES.find(({ id }) => id === localStorage.getItem(REMEMBERED));
+  if (scene && kind === 'new') scene = following(scene);
+  scene ??= SCENES[0];
+  localStorage.setItem(REMEMBERED, scene.id);
   let changed = 1; // How far it has taken over from the one before
   let caption = null;
   let timer = null;
@@ -66,10 +75,10 @@ export function createPicture({ onCaption = () => {} } = {}) {
     draw();
   }
 
-  /** Runs until `stop`. For those who asked for less motion, it is a picture. */
+  /** Runs until `stop`, unless it is only a picture. */
   function start() {
     if (timer || document.hidden) return;
-    if (isStill.matches) {
+    if (isStill()) {
       scene.rest();
       draw();
       return;
@@ -86,11 +95,13 @@ export function createPicture({ onCaption = () => {} } = {}) {
 
   /** Goes on to the next scene, one character after the other. */
   function next() {
-    scene = SCENES[(SCENES.indexOf(scene) + 1) % SCENES.length];
+    scene = following(scene);
     localStorage.setItem(REMEMBERED, scene.id);
     setUp();
-    if (isStill.matches) scene.rest();
-    else {
+    if (isStill()) {
+      scene.rest();
+      changed = 1;
+    } else {
       scene.enter?.();
       changed = 0;
     }

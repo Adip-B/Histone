@@ -6,20 +6,24 @@
 
 import { ICONS } from './shared/icons.js';
 import { createKiller, KILL_BUTTON } from './shared/kill.js';
+import { describeRate } from './shared/rate.js';
 
 const { invoke } = window.__TAURI__.core;
 
 const POLL_MS = 2000;
 const GLANCE_MS = 4000;
-const ROWS = 8;
+/** Processes, depending on how much room there is. */
+const [FEWEST, MOST] = [8, 30];
 const GIB = 2 ** 30;
+/** In bytes a second. A graph of less than this stays low. */
+const QUIET_RATE = 50_000;
 const MIB = 2 ** 20;
 
 /** One column for each look at the numbers, so a graph covers about a minute. */
 const GRAPH = { columns: 30, lines: 3 };
 
-const metric = (id, title) => `
-  <article class="card metric">
+const metric = (id, title, extra = '') => `
+  <article class="card metric ${extra}" data-ref="${id}Card">
     <h3 class="frame-title">${title}</h3>
     <span class="frame-note" data-ref="${id}Badge"></span>
     <div class="metric-top">
@@ -36,7 +40,9 @@ const TEMPLATE = `
     <p class="system-host" data-ref="host"><span data-ref="machine">-</span><span data-ref="uptime"></span></p>
     <div class="metrics">
       ${metric('cpu', 'CPU')}
+      ${metric('gpu', 'GPU', 'is-extra')}
       ${metric('memory', 'Memory')}
+      ${metric('network', 'Network', 'is-extra')}
       ${metric('storage', 'Storage')}
       ${metric('battery', 'Battery')}
     </div>
@@ -65,7 +71,7 @@ const TEMPLATE = `
 
 let sortBy = 'memory';
 let snapshot = null; // The last one, to have something to show on the next visit
-const past = { cpu: [], memory: [], at: 0 }; // Percentages, oldest first
+const past = { at: 0, cpu: [], memory: [], gpu: [], network: [] }; // Oldest first
 let view = null; // Only while on the stage
 
 /* ------------------------------------------------------------- Lifecycle */
@@ -76,15 +82,15 @@ function mount(container) {
   for (const element of container.querySelectorAll('[data-ref]')) {
     refs[element.dataset.ref] = element;
   }
-  const rows = Array.from({ length: ROWS }, createRow);
-  refs.list.append(...rows.map((row) => row.element));
   const killer = createKiller({
     command: 'system_kill_process',
     view: refs.list,
     note: refs.note,
     redraw: render,
   });
-  view = { refs, rows, killer, shown: [] };
+  // The page may have got more room, for more processes or for the GPU and the network.
+  const sizes = new ResizeObserver(() => fit() && refresh());
+  view = { container, refs, rows: [], killer, sizes, shown: [], hasExtras: false };
 
   refs.orders.addEventListener('click', ({ target }) => {
     if (!target.dataset.order || target.dataset.order === sortBy) return;
@@ -99,13 +105,41 @@ function mount(container) {
 
   killer.start();
   renderOrder();
+  fit();
   render();
   refresh();
+  sizes.observe(container);
+}
+
+/** Fills the room there is. Gives back whether that needs numbers that aren't here yet. */
+function fit() {
+  const { container, refs, rows } = view;
+  // The style sheet decides when there is room for them.
+  const hadExtras = view.hasExtras;
+  view.hasExtras = refs.gpuCard.offsetWidth > 0;
+
+  while (rows.length < FEWEST) addRow();
+  const { paddingTop, paddingBottom } = getComputedStyle(container);
+  const room = container.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
+  const page = container.firstElementChild.offsetHeight;
+  const more = Math.floor((room - page) / rows[0].element.offsetHeight);
+  const count = Math.min(MOST, Math.max(FEWEST, rows.length + more));
+  const hadRows = rows.length;
+  while (rows.length < count) addRow();
+  for (const row of rows.splice(count)) row.element.remove();
+  return rows.length > hadRows || (view.hasExtras && !hadExtras);
+}
+
+function addRow() {
+  const row = createRow();
+  view.rows.push(row);
+  view.refs.list.append(row.element);
 }
 
 function unmount() {
   pause();
   document.removeEventListener('visibilitychange', onVisibility);
+  view.sizes.disconnect();
   view.killer.stop();
   view = null;
 }
@@ -134,7 +168,12 @@ async function refresh() {
   let failure = null;
   try {
     const watch = [...new Set([...view.shown.map(({ pid }) => pid), ...view.killer.pids()])];
-    next = await invoke('system_get_snapshot', { sortBy, watch });
+    next = await invoke('system_get_snapshot', {
+      sortBy,
+      watch,
+      extras: view.hasExtras,
+      count: view.rows.length,
+    });
   } catch (error) {
     failure = error;
   }
@@ -152,12 +191,19 @@ async function refresh() {
 }
 
 /** After a break, the graphs start again, as nobody knows what was in between. */
-function record({ cpu, memory }) {
+function record({ cpu, memory, gpu, network }) {
   const now = Date.now();
-  if (now - past.at > 5 * POLL_MS) past.cpu = past.memory = [];
+  const isBreak = now - past.at > 5 * POLL_MS;
   past.at = now;
-  past.cpu = [...past.cpu, cpu.usagePercent].slice(-GRAPH.columns);
-  past.memory = [...past.memory, (memory.usedBytes / memory.totalBytes) * 100].slice(-GRAPH.columns);
+  const values = {
+    cpu: cpu.usagePercent,
+    memory: (memory.usedBytes / memory.totalBytes) * 100,
+    gpu: gpu?.usagePercent,
+    network: network?.receivedRate,
+  };
+  for (const [id, value] of Object.entries(values)) {
+    past[id] = value == null ? [] : [...(isBreak ? [] : past[id]), value].slice(-GRAPH.columns);
+  }
 }
 
 /* --------------------------------------------------------------- Drawing */
@@ -179,7 +225,8 @@ function renderHost() {
 
 function renderMetrics() {
   const { host, cpu, memory, disk, battery } = snapshot;
-  for (const id of ['cpu', 'memory']) setText(view.refs[`${id}Graph`], graph(past[id]));
+  for (const id of ['cpu', 'memory', 'gpu']) setText(view.refs[`${id}Graph`], graph(past[id]));
+  if (view.hasExtras) renderExtras();
 
   setMetric('cpu', {
     percent: cpu.usagePercent,
@@ -227,6 +274,37 @@ function renderMetrics() {
   } else {
     setMetric('battery', { value: 'AC Power', left: 'This Mac has no battery' });
   }
+}
+
+/** What only large windows show. */
+function renderExtras() {
+  const { gpu, network } = snapshot;
+  const { refs } = view;
+  // From before there was room for them.
+  if (!network) return;
+  if (gpu) {
+    setMetric('gpu', {
+      percent: gpu.usagePercent,
+      value: percentage(gpu.usagePercent),
+      badge: gpu.coreCount ? `${gpu.coreCount} cores` : '',
+      left: gpu.memoryBytes ? 'Memory' : gpu.name,
+      right: gpu.memoryBytes ? `${(gpu.memoryBytes / GIB).toFixed(1)} GB` : '',
+    });
+    if (refs.gpuCard.title !== gpu.name) refs.gpuCard.title = gpu.name;
+  } else setMetric('gpu', { value: '-', left: 'macOS says nothing about it' });
+
+  const [value, unit] = describeRate(network.receivedRate);
+  // Compared with the busiest moment in the graph, unless hardly anything is going on.
+  const top = Math.max(QUIET_RATE, ...past.network);
+  setText(refs.networkGraph, graph(past.network.map((rate) => (rate / top) * 100)));
+  setMetric('network', {
+    value,
+    of: `${unit} down`,
+    left: 'Up',
+    right: describeRate(network.sentRate).join(' '),
+  });
+  const total = [network.receivedBytes, network.sentBytes].map((bytes) => (bytes / 1e9).toFixed(1));
+  refs.networkCard.title = `Since this Mac was started: ${total[0]} GB down, ${total[1]} GB up`;
 }
 
 /** Two dots on top of each other in every character: ":" for both, "." for one. */

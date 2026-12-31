@@ -1,5 +1,7 @@
 // Things made of characters: the way titles appear, and pictures.
 
+import { dotsPerPixel } from './zoom.js';
+
 const isStill = matchMedia('(prefers-reduced-motion: reduce)');
 
 const FRAME_MS = 28;
@@ -51,10 +53,11 @@ export function drawPicture(canvas, image, { columns }) {
   small.drawImage(image, left, top, side, side, 0, 0, columns, lines);
   const { data } = small.getImageData(0, 0, columns, lines);
 
-  canvas.width = width * devicePixelRatio;
-  canvas.height = height * devicePixelRatio;
+  const dots = dotsPerPixel();
+  canvas.width = width * dots;
+  canvas.height = height * dots;
   const context = canvas.getContext('2d');
-  context.scale(devicePixelRatio, devicePixelRatio);
+  context.scale(dots, dots);
   context.font = `600 ${cell * 1.62}px ui-monospace, Menlo, monospace`;
   context.textAlign = 'center';
   context.textBaseline = 'middle';

@@ -1,28 +1,41 @@
 //! How the app looks and what its sidebar shows.
 //!
 //! Kept in `settings.json` in the app's data folder. The page applies every change
-//! at once; this file only checks, stores and passes the theme on to macOS, which
-//! draws the window's blur, menus and buttons.
+//! at once; this file only checks and stores, passes the theme on to macOS, which draws
+//! the window's blur, menus and buttons, and the size on to the web view.
 
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State, Theme};
+use tauri::{AppHandle, Manager, State, Theme};
 
 use super::storage;
+use crate::visor;
 
 const FILE: &str = "settings.json";
 
 const THEMES: [&str; 3] = ["auto", "light", "dark"];
-const ACCENTS: [&str; 6] = ["graphite", "blue", "indigo", "emerald", "amber", "mono"];
+const ACCENTS: [&str; 7] = [
+    "graphite", "blue", "indigo", "emerald", "amber", "mono", "custom",
+];
 const DENSITIES: [&str; 2] = ["comfortable", "compact"];
+/// The one that was shown last, another one each time, or one that stands still.
+const HOME_PICTURES: [&str; 3] = ["last", "new", "still"];
+const CURSORS: [&str; 3] = ["block", "bar", "underline"];
 /// The page adds modules that are missing here, and skips those it doesn't know.
 const MODULES: [&str; 5] = [HOME, "now-playing", "terminal", "system", "network-probe"];
 const HOME: &str = "home";
 /// The size of the Terminal's text, in percent.
 const ZOOM: RangeInclusive<u16> = 70..=200;
+/// The size of everything, in percent. The window's buttons keep theirs and need room.
+const INTERFACE_ZOOM: RangeInclusive<u16> = 90..=150;
+/// The Mac's own fonts, a different one for the Terminal.
+const SYSTEM_FONT: &str = "system";
+const LONGEST_NAME: usize = 40;
+/// Takes the first editor that is installed.
+const ANY_EDITOR: &str = "auto";
 
 /// Fields that a file from an older version lacks get their default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,11 +43,33 @@ const ZOOM: RangeInclusive<u16> = 70..=200;
 pub struct AppSettings {
     theme: String,
     accent_color: String,
+    /// In degrees, for the accent "custom".
+    custom_hue: u16,
     ui_density: String,
+    interface_zoom: u16,
+    /// "system" or the name of a font. The page decides what to do if it is missing.
+    font: String,
+    /// For the greeting on Home. Empty for none.
+    user_name: String,
+    home_picture: String,
     compact_sidebar: bool,
     /// The Terminal's tabs down the side instead of across the top.
     vertical_tabs: bool,
     terminal_zoom: u16,
+    cursor_style: String,
+    cursor_blink: bool,
+    /// The Terminal draws with the graphics chip.
+    gpu_drawing: bool,
+    /// In what servers print: requests answered with 304 are left out, and those
+    /// answered with an error stand out.
+    hide_not_modified: bool,
+    mark_errors: bool,
+    /// macOS says so when a command that took long ends in the background.
+    notify_when_done: bool,
+    /// "auto" or the name of one that `editors_list` gives.
+    editor: String,
+    /// Such as "Alt+Backquote". Empty for none.
+    visor_shortcut: String,
     /// Album art drawn with characters, and in shades of the accent.
     ascii_artwork: bool,
     tint_artwork: bool,
@@ -48,10 +83,23 @@ impl Default for AppSettings {
         Self {
             theme: THEMES[0].into(),
             accent_color: ACCENTS[0].into(),
+            custom_hue: 200,
             ui_density: DENSITIES[0].into(),
+            interface_zoom: 100,
+            font: SYSTEM_FONT.into(),
+            user_name: String::new(),
+            home_picture: HOME_PICTURES[0].into(),
             compact_sidebar: false,
             vertical_tabs: false,
             terminal_zoom: 100,
+            cursor_style: CURSORS[0].into(),
+            cursor_blink: true,
+            gpu_drawing: true,
+            hide_not_modified: false,
+            mark_errors: true,
+            notify_when_done: true,
+            editor: ANY_EDITOR.into(),
+            visor_shortcut: "Alt+Backquote".into(),
             ascii_artwork: false,
             tint_artwork: false,
             module_order: MODULES.map(Into::into).into(),
@@ -72,7 +120,22 @@ impl AppSettings {
         check(&mut self.theme, &THEMES);
         check(&mut self.accent_color, &ACCENTS);
         check(&mut self.ui_density, &DENSITIES);
+        check(&mut self.home_picture, &HOME_PICTURES);
+        check(&mut self.cursor_style, &CURSORS);
+        self.custom_hue %= 360;
         self.terminal_zoom = self.terminal_zoom.clamp(*ZOOM.start(), *ZOOM.end());
+        self.interface_zoom = self
+            .interface_zoom
+            .clamp(*INTERFACE_ZOOM.start(), *INTERFACE_ZOOM.end());
+        // It becomes part of a style, so nothing that means something there.
+        let is_plain = |letter: char| letter.is_alphanumeric() || " -_".contains(letter);
+        if self.font.is_empty() || !self.font.chars().all(is_plain) {
+            self.font = SYSTEM_FONT.into();
+        }
+        if self.editor.is_empty() || !self.editor.chars().all(is_plain) {
+            self.editor = ANY_EDITOR.into();
+        }
+        self.user_name = self.user_name.trim().chars().take(LONGEST_NAME).collect();
         drop_repeated(&mut self.module_order);
         drop_repeated(&mut self.hidden_modules);
         self.with_home()
@@ -121,23 +184,31 @@ impl Settings {
 
     fn write(&self, path: &Path, settings: AppSettings) -> Result<AppSettings, String> {
         let _guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let settings = settings.checked();
         storage::write(path, &settings)?;
         Ok(settings)
     }
 }
 
-/// Before the window shows, so that its blur never appears in the wrong theme.
+/// Before the window shows, so that it never appears in the wrong theme or size.
 pub fn start(app: &AppHandle, settings: &Settings) {
     let saved = storage::path(app, FILE).and_then(|path| settings.read(&path));
-    if let Ok(saved) = saved {
-        app.set_theme(saved.native_theme());
+    // The shortcut has to work even if there is nothing saved yet.
+    show(app, &saved.unwrap_or_default());
+}
+
+/// What the page can't do by itself.
+fn show(app: &AppHandle, settings: &AppSettings) {
+    app.set_theme(settings.native_theme());
+    visor::set_shortcut(app, &settings.visor_shortcut);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_zoom(f64::from(settings.interface_zoom) / 100.0);
     }
 }
 
 fn save(app: &AppHandle, state: &Settings, new: AppSettings) -> Result<AppSettings, String> {
+    let new = new.checked();
     // Shows even if it can't be saved.
-    app.set_theme(new.native_theme());
+    show(app, &new);
     state.write(&storage::path(app, FILE)?, new)
 }
 
@@ -179,10 +250,23 @@ mod tests {
             json!({
                 "theme": "auto",
                 "accentColor": "graphite",
+                "customHue": 200,
                 "uiDensity": "comfortable",
+                "interfaceZoom": 100,
+                "font": "system",
+                "userName": "",
+                "homePicture": "last",
                 "compactSidebar": false,
                 "verticalTabs": false,
                 "terminalZoom": 100,
+                "cursorStyle": "block",
+                "cursorBlink": true,
+                "gpuDrawing": true,
+                "hideNotModified": false,
+                "markErrors": true,
+                "notifyWhenDone": true,
+                "editor": "auto",
+                "visorShortcut": "Alt+Backquote",
                 "asciiArtwork": false,
                 "tintArtwork": false,
                 "moduleOrder": ["home", "now-playing", "terminal", "system", "network-probe"],
@@ -207,6 +291,8 @@ mod tests {
     fn keeps_the_text_readable() {
         let zoom = |percent: u16| parse(json!({ "terminalZoom": percent })).terminal_zoom;
         assert_eq!([0, 70, 110, 200, 9000].map(zoom), [70, 70, 110, 200, 200]);
+        let zoom = |percent: u16| parse(json!({ "interfaceZoom": percent })).interface_zoom;
+        assert_eq!([0, 90, 110, 9000].map(zoom), [90, 90, 110, 150]);
     }
 
     #[test]
@@ -221,6 +307,19 @@ mod tests {
         assert_eq!(settings.accent_color, "emerald");
         assert_eq!(settings.ui_density, "comfortable");
         assert_eq!(settings.module_order, ["home", "system", "from-the-future"]);
+    }
+
+    #[test]
+    fn keeps_styles_and_names_harmless() {
+        let font = |name: &str| parse(json!({ "font": name })).font;
+        assert_eq!(font("JetBrains Mono"), "JetBrains Mono");
+        for name in ["", "x; color: red", "\"", "url(a)"] {
+            assert_eq!(font(name), "system", "{name}");
+        }
+        let name = |name: &str| parse(json!({ "userName": name })).user_name;
+        assert_eq!(name("  Zoë "), "Zoë");
+        assert_eq!(name(&"é".repeat(99)).chars().count(), LONGEST_NAME);
+        assert_eq!(parse(json!({ "customHue": 725 })).custom_hue, 5);
     }
 
     #[test]
@@ -257,7 +356,20 @@ mod tests {
         let folder = env::temp_dir().join(format!("histone-settings-{}", std::process::id()));
         let path = folder.join("new folder").join(FILE);
         let changed = parse(json!({
-            "accentColor": "amber",
+            "accentColor": "custom",
+            "customHue": 20,
+            "font": "Menlo",
+            "userName": "Zoë",
+            "homePicture": "still",
+            "cursorStyle": "bar",
+            "cursorBlink": false,
+            "gpuDrawing": false,
+            "hideNotModified": true,
+            "markErrors": false,
+            "notifyWhenDone": false,
+            "editor": "VS Code",
+            "visorShortcut": "",
+            "interfaceZoom": 120,
             "compactSidebar": true,
             "verticalTabs": true,
             "terminalZoom": 120,

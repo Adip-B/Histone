@@ -14,12 +14,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Disks, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::State;
 
+use super::gpu::{Gpu, Gpus};
 use super::ports::{describe_uptime, end_process, output_of};
 
+/// Unless the page has room for more.
 const TOP_PROCESSES: usize = 8;
+const MOST_PROCESSES: usize = 40;
 
 /// Processor use is what was used up since the last reading. Two readings this
 /// close say little, so the last one is used again, such as for another order.
@@ -45,6 +48,9 @@ pub struct SystemSnapshot {
     pub disk: Option<Disk>,
     /// `None` on Macs without one.
     pub battery: Option<Battery>,
+    /// These two only if the page asked for them, as only large windows show them.
+    pub gpu: Option<Gpu>,
+    pub network: Option<Network>,
     pub top_processes: Vec<ProcessUsage>,
     /// Those the page asked about that still run, wherever they rank.
     pub watched_processes: Vec<ProcessUsage>,
@@ -100,6 +106,19 @@ pub struct Battery {
     pub time_remaining: Option<String>,
 }
 
+/// What goes through Wi-Fi and cables. A VPN's data is in there too, as it takes the
+/// same way in the end.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Network {
+    /// In bytes a second.
+    pub received_rate: f64,
+    pub sent_rate: f64,
+    /// Since the Mac was started.
+    pub received_bytes: u64,
+    pub sent_bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessUsage {
@@ -122,6 +141,11 @@ struct Machine {
     system: System,
     disks: Disks,
     battery: Option<Battery>,
+    gpus: Gpus,
+    gpu: Option<Gpu>,
+    networks: Networks,
+    network: Option<Network>,
+    network_read_at: Option<Instant>,
     /// What `ps` says about processes that `sysinfo` can't look into.
     hidden: HashMap<u32, Usage>,
     hidden_read_at: Option<Instant>,
@@ -158,6 +182,11 @@ impl Machine {
             system: System::new(),
             disks: Disks::new_with_refreshed_list(),
             battery: None,
+            gpus: Gpus::default(),
+            gpu: None,
+            networks: Networks::new(),
+            network: None,
+            network_read_at: None,
             hidden: HashMap::new(),
             hidden_read_at: None,
             read_at: None,
@@ -204,6 +233,32 @@ impl Machine {
         }
     }
 
+    /// Reads what only large windows show. Without `is_wanted`, forgets it.
+    fn refresh_extras(&mut self, is_wanted: bool) {
+        if !is_wanted {
+            self.gpu = None;
+            self.network = None;
+            self.network_read_at = None;
+            return;
+        }
+        let age = self.network_read_at.map(|at| at.elapsed());
+        if age.is_some_and(|age| age < FRESH) {
+            return;
+        }
+        if age.is_none_or(|age| age > STALE) {
+            self.networks.refresh(true);
+            self.network_read_at = Some(Instant::now());
+            thread::sleep(BETWEEN_READINGS);
+        }
+        let seconds = self
+            .network_read_at
+            .map_or(1.0, |at| at.elapsed().as_secs_f64());
+        self.networks.refresh(true);
+        self.network_read_at = Some(Instant::now());
+        self.network = Some(add_up(&self.networks, seconds));
+        self.gpu = self.gpus.read();
+    }
+
     fn read_usage(&mut self) {
         self.system.refresh_cpu_usage();
         self.system.refresh_processes_specifics(
@@ -213,7 +268,7 @@ impl Machine {
         );
     }
 
-    fn snapshot(&self, order: Order, watched: &[u32]) -> SystemSnapshot {
+    fn snapshot(&self, order: Order, count: usize, watched: &[u32]) -> SystemSnapshot {
         let load = System::load_average();
         SystemSnapshot {
             host: self.host(),
@@ -232,7 +287,9 @@ impl Machine {
             },
             disk: self.disk(),
             battery: self.battery.clone(),
-            top_processes: self.top_processes(order),
+            gpu: self.gpu.clone(),
+            network: self.network.clone(),
+            top_processes: self.top_processes(order, count),
             watched_processes: watched
                 .iter()
                 .filter_map(|pid| Some(self.describe(*pid, self.usage_of(*pid)?)))
@@ -266,7 +323,7 @@ impl Machine {
         })
     }
 
-    fn top_processes(&self, order: Order) -> Vec<ProcessUsage> {
+    fn top_processes(&self, order: Order, count: usize) -> Vec<ProcessUsage> {
         let mut usages: Vec<_> = self
             .system
             .processes()
@@ -276,7 +333,7 @@ impl Machine {
         usages.sort_unstable_by(|(a_pid, a), (b_pid, b)| {
             order.compare(*a, *b).then_with(|| a_pid.cmp(b_pid))
         });
-        usages.truncate(TOP_PROCESSES);
+        usages.truncate(count);
         usages
             .into_iter()
             .map(|(pid, usage)| self.describe(pid, usage))
@@ -313,6 +370,29 @@ impl Machine {
 
 fn is_startup(disk: &sysinfo::Disk) -> bool {
     disk.mount_point() == Path::new("/")
+}
+
+/// Real connections are called `en` and a number. The rest, such as tunnels and what this
+/// Mac says to itself, would count the same data twice.
+fn is_connection(name: &str) -> bool {
+    name.strip_prefix("en")
+        .is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
+fn add_up(networks: &Networks, seconds: f64) -> Network {
+    let mut sum = Network {
+        received_rate: 0.0,
+        sent_rate: 0.0,
+        received_bytes: 0,
+        sent_bytes: 0,
+    };
+    for (_, data) in networks.iter().filter(|(name, _)| is_connection(name)) {
+        sum.received_rate += data.received() as f64 / seconds;
+        sum.sent_rate += data.transmitted() as f64 / seconds;
+        sum.received_bytes += data.total_received();
+        sum.sent_bytes += data.total_transmitted();
+    }
+    sum
 }
 
 /// Reads `ps -o pid=,%cpu=,rss=`, whose last column is in KB.
@@ -370,13 +450,16 @@ fn parse_remaining(text: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// `sort_by` is "memory", the default, or "cpu". With `brief`, only the numbers for
-/// the whole Mac are up to date.
+/// the whole Mac are up to date. `extras` adds the GPU and the network, and `count` is how
+/// many processes there is room for.
 #[tauri::command(async)]
 pub fn system_get_snapshot(
     monitor: State<'_, Monitor>,
     sort_by: Option<String>,
     watch: Option<Vec<u32>>,
     brief: Option<bool>,
+    extras: Option<bool>,
+    count: Option<usize>,
 ) -> Result<SystemSnapshot, String> {
     let order = match sort_by.as_deref() {
         None | Some("memory") => Order::Memory,
@@ -386,10 +469,12 @@ pub fn system_get_snapshot(
     let mut machine = monitor.0.lock().unwrap_or_else(PoisonError::into_inner);
     let machine = machine.get_or_insert_with(Machine::new);
     machine.refresh();
+    machine.refresh_extras(extras.unwrap_or(false));
     if !brief.unwrap_or(false) || machine.hidden_read_at.is_none() {
         machine.refresh_hidden();
     }
-    Ok(machine.snapshot(order, &watch.unwrap_or_default()))
+    let count = count.unwrap_or(TOP_PROCESSES).min(MOST_PROCESSES);
+    Ok(machine.snapshot(order, count, &watch.unwrap_or_default()))
 }
 
 #[tauri::command(async)]
@@ -481,7 +566,7 @@ mod tests {
         let mut machine = Machine::new();
         machine.refresh();
         machine.refresh_hidden();
-        let snapshot = machine.snapshot(Order::Cpu, &[busy.id(), 1, u32::MAX]);
+        let snapshot = machine.snapshot(Order::Cpu, 12, &[busy.id(), 1, u32::MAX]);
         let _ = busy.kill();
         let _ = busy.wait();
 
@@ -495,7 +580,8 @@ mod tests {
         assert_eq!(disk.mount_point, "/");
         assert_eq!(disk.used_bytes + disk.available_bytes, disk.total_bytes);
 
-        assert_eq!(snapshot.top_processes.len(), TOP_PROCESSES);
+        assert_eq!(snapshot.top_processes.len(), 12);
+        assert!(snapshot.gpu.is_none() && snapshot.network.is_none());
         assert!(snapshot
             .top_processes
             .windows(2)
@@ -534,10 +620,34 @@ mod tests {
     }
 
     #[test]
+    fn counts_every_byte_once() {
+        for name in ["en0", "en12"] {
+            assert!(is_connection(name), "{name}");
+        }
+        for name in ["lo0", "utun3", "bridge0", "awdl0", "anpi0", "en", "english"] {
+            assert!(!is_connection(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn reads_the_network_only_when_asked() {
+        let mut machine = Machine::new();
+        machine.refresh_extras(true);
+        let network = machine.network.clone().expect("it was asked for");
+        assert!(network.received_rate >= 0.0 && network.sent_rate >= 0.0);
+        let first = machine.network_read_at;
+        machine.refresh_extras(true);
+        assert_eq!(machine.network_read_at, first, "still fresh");
+        machine.refresh_extras(false);
+        assert!(machine.network.is_none() && machine.gpu.is_none());
+    }
+
+    #[test]
     fn sends_camel_case_to_the_frontend() {
         let mut machine = Machine::new();
         machine.refresh();
-        let json = serde_json::to_value(machine.snapshot(Order::Memory, &[])).unwrap();
+        machine.refresh_extras(true);
+        let json = serde_json::to_value(machine.snapshot(Order::Memory, 8, &[])).unwrap();
         for path in [
             "/host/uptimeSeconds",
             "/cpu/usagePercent",
@@ -545,6 +655,8 @@ mod tests {
             "/memory/swapUsedBytes",
             "/disk/availableBytes",
             "/topProcesses/0/memoryBytes",
+            "/network/receivedRate",
+            "/network/sentBytes",
         ] {
             assert!(
                 json.pointer(path).is_some_and(|value| value.is_number()),

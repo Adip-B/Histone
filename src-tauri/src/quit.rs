@@ -7,7 +7,6 @@
 //! take a "no" as the app refusing to quit. Either way, the page calls `quit` when it
 //! is done.
 
-use std::ffi::c_char;
 use std::mem::transmute;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -17,7 +16,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::modules::terminal::Terminals;
-use crate::objc::{class, objc_msgSend, selector, send, Object, Selector};
+use crate::objc::{add_method, class, objc_msgSend, selector, send, Object, Selector};
 use crate::show_window;
 
 /// Carries what is running.
@@ -34,17 +33,6 @@ const TERMINATE_LATER: usize = 2;
 const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
 
 type ShouldTerminate = extern "C" fn(Object, Selector, Object) -> usize;
-
-#[link(name = "objc")]
-extern "C" {
-    fn object_getClass(object: Object) -> Object;
-    fn class_addMethod(
-        class: Object,
-        name: Selector,
-        method: ShouldTerminate,
-        types: *const c_char,
-    ) -> bool;
-}
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 /// Whether macOS has been told "in a moment" and waits for the app.
@@ -63,11 +51,12 @@ pub fn start(app: &AppHandle) {
         if delegate.is_null() {
             return;
         }
-        class_addMethod(
-            object_getClass(delegate),
-            selector(c"applicationShouldTerminate:"),
-            should_terminate,
-            c"Q@:@".as_ptr(),
+        let method: ShouldTerminate = should_terminate;
+        add_method(
+            delegate,
+            c"applicationShouldTerminate:",
+            method as *const (),
+            c"Q@:@",
         );
     }
 }

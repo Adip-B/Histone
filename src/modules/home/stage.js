@@ -6,11 +6,18 @@
 // covers the rest. The graphics chip puts the characters on the screen, all in one go.
 
 import { readColor } from '../shared/colors.js';
+import { dotsPerPixel } from '../shared/zoom.js';
 import { createPrinter } from './printer.js';
-import { TURN, across, clamp, dot, rotation, toLength } from './space.js';
+import { TURN, clamp, dot, rotation, toLength } from './space.js';
 
 const FONT = 'ui-monospace, Menlo, monospace';
 const CELL = { width: 5, height: 9, font: 8.4 };
+/**
+ * In larger windows, characters grow instead of becoming more, so that a full screen is no
+ * more work than this many pixels.
+ */
+const ENOUGH = 1000 * 700;
+const LARGEST = 2.2;
 const RATIO = CELL.width / CELL.height;
 const RAMP = '.:-=+*#%@';
 const GLYPHS = `${RAMP}ACGTUOHP124567=≡`;
@@ -45,7 +52,7 @@ export function createStage() {
   const printer = createPrinter(element);
 
   let room = null; // What there is: { width, height, above, below }
-  let size = null; // { columns, lines, scale, free: [line, line], middle: [column, line] }
+  let size = null; // { columns, lines, grown, scale, free: [line, line], middle: [column, line] }
   let depth;
   let cells; // Glyph and tone of each character, + 1; 0 for none
   let shown; // The same, as they are on the canvas
@@ -56,8 +63,6 @@ export function createStage() {
 
   let turn; // From the scene's directions to the viewer's
   let [ax, ay, az] = [[], [], []]; // Where x, y and z point, as the viewer sees it
-  let toViewer;
-  let toLight;
 
   /* ----------------------------------------------------------------- View */
 
@@ -68,26 +73,24 @@ export function createStage() {
   function aim({ wide, high, middle, ...angles }) {
     turn = rotation(angles);
     [ax, ay, az] = [turn([1, 0, 0]), turn([0, 1, 0]), turn([0, 0, 1])];
-    const turnBack = (v) => [dot(v, ax), dot(v, ay), dot(v, az)];
-    toViewer = turnBack([0, 0, 1]);
-    toLight = turnBack(LIGHT);
 
     const { width, height, above, below } = room;
     const free = height - above - below;
     const { columns, lines } = size;
-    size.scale = clamp(Math.min(free / high, width / wide), 34, 170) / CELL.width;
+    size.scale = clamp(Math.min(free / high, width / wide) / size.grown, 34, 170) / CELL.width;
     size.middle = [columns * middle[0], ((above + free * middle[1]) / height) * lines];
     size.free = [Math.ceil((above / height) * lines), Math.floor((1 - below / height) * lines)];
   }
 
   /** `above` and `below` are how much of the height something else needs. */
   function resize(width, height, { above = 0, below = 0 } = {}) {
-    const ratio = devicePixelRatio;
-    const cell = [CELL.width, CELL.height].map((side) => Math.round(side * ratio));
+    const ratio = dotsPerPixel();
+    const grown = clamp(Math.sqrt((width * height) / ENOUGH), 1, LARGEST);
+    const cell = [CELL.width, CELL.height].map((side) => Math.round(side * grown * ratio));
     const columns = Math.ceil((width * ratio) / cell[0]);
     const lines = Math.ceil((height * ratio) / cell[1]);
     room = { width, height, above, below };
-    size = { columns, lines };
+    size = { columns, lines, grown };
     depth = new Float32Array(columns * lines);
     cells = new Uint16Array(columns * lines);
     shown = new Uint16Array(columns * lines);
@@ -97,7 +100,7 @@ export function createStage() {
     isPrinted = false;
     element.style.width = `${element.width / ratio}px`;
     element.style.height = `${element.height / ratio}px`;
-    if (atlas?.ratio !== ratio) atlas = null;
+    if (atlas?.cell.join() !== cell.join()) atlas = null;
   }
 
   /** After the colors have changed. */
@@ -110,19 +113,27 @@ export function createStage() {
   /* ----------------------------------------------------------- Characters */
 
   function clear() {
-    atlas ??= createAtlas();
+    atlas ??= createAtlas(size.grown);
     depth.fill(-Infinity);
     cells.fill(0);
     fade = 1;
   }
 
-  /** Which character a point is in, if nothing is in front of it there. Otherwise -1. */
-  function reach(x, y, z) {
-    const near = x * ax[2] + y * ay[2] + z * az[2];
+  // Where a point of the scene is as the viewer sees it. `turn` does all three, but gives
+  // back a list, and there are too many points for that.
+  const seenX = (x, y, z) => x * ax[0] + y * ay[0] + z * az[0];
+  const seenY = (x, y, z) => x * ax[1] + y * ay[1] + z * az[1];
+  const seenZ = (x, y, z) => x * ax[2] + y * ay[2] + z * az[2];
+
+  /**
+   * Which character a point is in, as the viewer sees it, if nothing is in front of it
+   * there. Otherwise -1.
+   */
+  function reach(x, y, near) {
     const zoom = (DISTANCE / (DISTANCE - near)) * size.scale;
-    const column = Math.floor(size.middle[0] + (x * ax[0] + y * ay[0] + z * az[0]) * zoom);
+    const column = Math.floor(size.middle[0] + x * zoom);
     if (column < 0 || column >= size.columns) return -1;
-    const line = Math.floor(size.middle[1] - (x * ax[1] + y * ay[1] + z * az[1]) * zoom * RATIO);
+    const line = Math.floor(size.middle[1] - y * zoom * RATIO);
     if (line < 0 || line >= size.lines) return -1;
     const at = line * size.columns + column;
     if (near <= depth[at]) return -1;
@@ -151,15 +162,13 @@ export function createStage() {
 
   /* --------------------------------------------------------------- Shapes */
 
-  /** Whether nothing within `radius` of a point can be in the picture. */
-  function isOutside(point, radius) {
-    const [x, y, z] = point;
-    const near = x * ax[2] + y * ay[2] + z * az[2];
+  /** Whether nothing within `radius` of a point the viewer sees can be in the picture. */
+  function isOutside(x, y, near, radius) {
     const zoom = (DISTANCE / (DISTANCE - near)) * size.scale;
     const margin = 2 * radius * zoom + 4;
-    const column = size.middle[0] + (x * ax[0] + y * ay[0] + z * az[0]) * zoom;
+    const column = size.middle[0] + x * zoom;
     if (column < -margin || column > size.columns + margin) return true;
-    const line = size.middle[1] - (x * ax[1] + y * ay[1] + z * az[1]) * zoom * RATIO;
+    const line = size.middle[1] - y * zoom * RATIO;
     return line < -margin || line > size.lines + margin;
   }
 
@@ -168,22 +177,31 @@ export function createStage() {
    * `strength`, or its characters and their light go to `each`.
    */
   function ring(point, along, radius, owner, strength = 1, each = null) {
-    if (isOutside(point, radius)) return;
-    const [fx, fy, fz] = across(toViewer, along);
-    const sx = along[1] * fz - along[2] * fy;
-    const sy = along[2] * fx - along[0] * fz;
-    const sz = along[0] * fy - along[1] * fx;
+    const [px, py, pz] = point;
+    const x = seenX(px, py, pz);
+    const y = seenY(px, py, pz);
+    const z = seenZ(px, py, pz);
+    if (isOutside(x, y, z, radius)) return;
+    const [lx, ly, lz] = along;
+    const wx = seenX(lx, ly, lz);
+    const wy = seenY(lx, ly, lz);
+    const wz = seenZ(lx, ly, lz);
+    // Straight out of the tube: toward the viewer (f), and to the side (s, whose z is 0).
+    const wide = Math.sqrt(wx * wx + wy * wy) || 1;
+    const fx = (-wz * wx) / wide;
+    const fy = (-wz * wy) / wide;
+    const sx = wy / wide;
+    const sy = -wx / wide;
+    const lightF = fx * LIGHT[0] + fy * LIGHT[1] + wide * LIGHT[2];
+    const lightS = sx * LIGHT[0] + sy * LIGHT[1];
     const steps = Math.ceil(radius * size.scale * 3.4) + 2;
     const turns = halfTurn(steps);
     for (let step = 0; step <= steps; step += 1) {
       const c = turns[2 * step];
       const s = turns[2 * step + 1];
-      const nx = fx * c + sx * s;
-      const ny = fy * c + sy * s;
-      const nz = fz * c + sz * s;
-      const at = reach(point[0] + nx * radius, point[1] + ny * radius, point[2] + nz * radius);
+      const at = reach(x + (fx * c + sx * s) * radius, y + (fy * c + sy * s) * radius, z + wide * c * radius);
       if (at < 0) continue;
-      const light = 0.3 + 0.75 * Math.max(0, nx * toLight[0] + ny * toLight[1] + nz * toLight[2]);
+      const light = 0.3 + 0.75 * Math.max(0, lightF * c + lightS * s);
       if (each) each(at, light);
       else put(at, light * strength, owner);
     }
@@ -231,7 +249,13 @@ export function createStage() {
 
   /** A base: a flat piece full of its letter, from the strand toward its partner. */
   function plank(from, way, along, length, letter, owner, light, half = PLANK) {
-    if (isOutside(from, length + half)) return;
+    const [px, py, pz] = from;
+    const x = seenX(px, py, pz);
+    const y = seenY(px, py, pz);
+    const z = seenZ(px, py, pz);
+    if (isOutside(x, y, z, length + half)) return;
+    const [wx, wy, wz] = turn(way);
+    const [lx, ly, lz] = turn(along);
     const glyph = GLYPHS.lastIndexOf(letter);
     const steps = Math.ceil(length * size.scale * 1.2);
     const sides = Math.ceil(half * 2 * size.scale * 1.6);
@@ -239,11 +263,7 @@ export function createStage() {
       const far = (out / steps) * length;
       for (let side = 0; side <= sides; side += 1) {
         const off = (side / sides - 0.5) * 2 * half;
-        const at = reach(
-          from[0] + way[0] * far + along[0] * off,
-          from[1] + way[1] * far + along[1] * off,
-          from[2] + way[2] * far + along[2] * off,
-        );
+        const at = reach(x + wx * far + lx * off, y + wy * far + ly * off, z + wz * far + lz * off);
         if (at >= 0) put(at, light, owner, glyph);
       }
     }
@@ -272,7 +292,8 @@ export function createStage() {
     for (let index = 0; index < 14; index += 1) {
       const angle = (index / 14) * TURN + (index % 3);
       const far = (0.15 + 0.75 * part) * (0.7 + 0.3 * (index % 2));
-      const at = reach(point[0] + Math.cos(angle) * far, point[1] + Math.sin(angle) * far, point[2] + 0.5);
+      const [x, y, z] = turn([point[0] + Math.cos(angle) * far, point[1] + Math.sin(angle) * far, point[2] + 0.5]);
+      const at = reach(x, y, z);
       if (at >= 0) put(at, atlas.isLight ? part : 1 - part, LABEL, star);
     }
   }
@@ -456,8 +477,8 @@ export function createStage() {
 }
 
 /** Every character in every color it can have, to copy from. */
-function createAtlas() {
-  const ratio = devicePixelRatio;
+function createAtlas(grown) {
+  const ratio = grown * dotsPerPixel();
   const cell = [CELL.width, CELL.height].map((side) => Math.round(side * ratio));
   const read = (name) => readColor(name).slice(0, 3);
   const ground = read('--ground');
@@ -499,5 +520,5 @@ function createAtlas() {
       [...GLYPHS].forEach((glyph, index) => context.fillText(glyph, (index + 0.5) * cell[0], y));
     }
   }
-  return { canvas, cell, isLight, ratio, glyphs: GLYPHS.length };
+  return { canvas, cell, isLight, glyphs: GLYPHS.length };
 }

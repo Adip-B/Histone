@@ -1,7 +1,9 @@
 mod guard;
 mod modules;
+mod notify;
 mod objc;
 mod quit;
+mod visor;
 mod window;
 
 use modules::now_playing::{self, NowPlaying, Watch};
@@ -9,12 +11,13 @@ use modules::ports::{self, Ports};
 use modules::settings::{self, Settings};
 use modules::system::{self, Monitor};
 use modules::terminal::{self, Terminals};
-use modules::{audio_output, links, lyrics, network_probe};
+use modules::{audio_output, editor, links, lyrics, network_probe, presets};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(visor::plugin())
         .manage(NowPlaying::new())
         .manage(Terminals::default())
         .manage(Ports::default())
@@ -39,8 +42,14 @@ pub fn run() {
             audio_output::audio_outputs,
             audio_output::audio_set_output,
             links::open_link,
+            editor::editors_list,
+            editor::file_open,
+            editor::files_find,
             lyrics::lyrics_find,
             terminal::terminal_spawn,
+            terminal::terminal_sessions,
+            terminal::terminal_attach,
+            terminal::terminal_signal,
             terminal::terminal_write,
             terminal::terminal_resize,
             terminal::terminal_read,
@@ -55,6 +64,10 @@ pub fn run() {
             terminal::terminal_save_last_session,
             terminal::terminal_save_screen,
             terminal::terminal_load_screen,
+            presets::presets_find,
+            presets::presets_agree,
+            presets::presets_forget,
+            presets::presets_write,
             ports::ports_list,
             ports::ports_kill,
             ports::ports_stream_logs,
@@ -66,22 +79,27 @@ pub fn run() {
             settings::settings_load,
             settings::settings_save,
             settings::settings_reset,
+            notify::notify,
+            visor::visor_problem,
+            visor::visor_toggle,
             quit::quit,
         ])
         .on_page_load(|webview, page| {
             if page.event() == PageLoadEvent::Started {
-                webview.state::<Terminals>().shutdown();
+                webview.state::<Terminals>().detach();
                 webview.state::<Ports>().shutdown();
                 webview.state::<NowPlaying>().watch(Watch::None);
             }
         })
-        .on_window_event(|window, event| {
+        .on_window_event(|window, event| match event {
             // Like other Mac apps, closing the window doesn't quit. Hiding it
             // keeps the page, and with it every terminal's screen.
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.app_handle().hide();
             }
+            WindowEvent::Focused(false) => visor::lost_focus(window.app_handle()),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("Histone could not start")

@@ -24,7 +24,7 @@ import { tidy, visibleModules } from './modules/shared/arrangement.js';
 import { decode } from './modules/shared/ascii.js';
 import { isConfirming } from './modules/shared/confirm.js';
 import { createLogo } from './modules/shared/logo.js';
-import { NORMAL } from './modules/shared/zoom.js';
+import { NORMAL, stepsOf, zoomAfter } from './modules/shared/zoom.js';
 import { system } from './modules/system.js';
 import { terminal } from './modules/terminal.js';
 
@@ -34,6 +34,7 @@ const home = createHome({
       .map((id) => MODULES.find((module) => module.id === id))
       .filter((module) => module.glance),
   open: (module) => show(module),
+  current: () => settings,
 });
 const MODULES = [home, nowPlaying, terminal, system, networkProbe];
 
@@ -46,6 +47,7 @@ const stageView = document.getElementById('stage-view');
 
 let settings = null;
 let active = null;
+let shownModules = null; // In the sidebar, as one text
 
 const settingsPage = createSettings({
   modules: MODULES,
@@ -78,18 +80,27 @@ function navButton(module) {
   return button;
 }
 
+/** With less than this, the names in the sidebar would take too much of the window. */
+const isNarrow = matchMedia('(width < 640px)');
+
 function renderSidebar() {
+  const isCompact = Boolean(settings.compactSidebar) || isNarrow.matches;
+  document.body.classList.toggle('sidebar-compact', isCompact);
+  // Without their names, the icons need an explanation.
+  for (const button of buttons.values()) {
+    button.title = isCompact ? button.lastChild.textContent : '';
+  }
+
+  const ids = visibleModules(settings);
+  if (ids.join() === shownModules) return;
+  shownModules = ids.join();
   list.replaceChildren(
-    ...visibleModules(settings).map((id) => {
+    ...ids.map((id) => {
       const item = document.createElement('li');
       item.append(buttons.get(id));
       return item;
     }),
   );
-  // Without their names, the icons need an explanation.
-  for (const button of buttons.values()) {
-    button.title = settings.compactSidebar ? button.lastChild.textContent : '';
-  }
 }
 
 function show(module) {
@@ -119,12 +130,26 @@ export function applySettings(newSettings) {
   settings = tidy(newSettings, MODULES.map(({ id }) => id));
 
   const { documentElement: root } = document;
-  const { dataset } = root;
-  dataset.theme = settings.theme ?? 'auto';
-  dataset.accent = settings.accentColor ?? 'graphite';
-  dataset.density = settings.uiDensity ?? 'comfortable';
-  dataset.terminalZoom = settings.terminalZoom ?? NORMAL;
-  document.body.classList.toggle('sidebar-compact', Boolean(settings.compactSidebar));
+  Object.assign(root.dataset, {
+    theme: settings.theme ?? 'auto',
+    accent: settings.accentColor ?? 'graphite',
+    density: settings.uiDensity ?? 'comfortable',
+    interfaceZoom: settings.interfaceZoom ?? NORMAL,
+    terminalZoom: settings.terminalZoom ?? NORMAL,
+    cursorStyle: settings.cursorStyle ?? 'block',
+    cursorBlink: settings.cursorBlink ?? true,
+    gpuDrawing: settings.gpuDrawing ?? true,
+    hideNotModified: settings.hideNotModified ?? false,
+    markErrors: settings.markErrors ?? true,
+    notifyWhenDone: settings.notifyWhenDone ?? true,
+    editor: settings.editor ?? 'auto',
+  });
+  root.style.setProperty('--custom-hue', settings.customHue ?? 200);
+  const { font = 'system' } = settings;
+  for (const name of ['--font', '--font-terminal']) {
+    if (font === 'system') root.style.removeProperty(name);
+    else root.style.setProperty(name, `'${font}', ui-monospace, Menlo, monospace`);
+  }
   root.toggleAttribute('data-vertical-tabs', Boolean(settings.verticalTabs));
   root.toggleAttribute('data-ascii-artwork', Boolean(settings.asciiArtwork));
   root.toggleAttribute('data-tint-artwork', Boolean(settings.tintArtwork));
@@ -144,8 +169,31 @@ async function start() {
   }
   applySettings(saved);
   showLogo();
-  show(MODULES.find(({ id }) => id === settings.defaultModule));
+  // If the page has only started over, the shells have to get their tabs back.
+  const isTerminalBusy = await terminal.isRunning();
+  show(isTerminalBusy ? terminal : MODULES.find(({ id }) => id === settings.defaultModule));
 }
+
+/* ----------------------------------------------------------------- Visor */
+
+// While the window hangs from the top of the screen, it shows the Terminal, and nothing
+// else that would take room from it. visor.rs moves the window.
+
+let beforeVisor = null;
+
+window.__TAURI__.event.listen('visor:down', () => {
+  beforeVisor ??= active;
+  document.documentElement.toggleAttribute('data-visor', true);
+  show(terminal);
+  terminal.focus();
+});
+
+window.__TAURI__.event.listen('visor:up', () => {
+  document.documentElement.toggleAttribute('data-visor', false);
+  // Unless the user went somewhere else in the meantime.
+  if (beforeVisor && active === terminal) show(beforeVisor);
+  beforeVisor = null;
+});
 
 // A module can change a setting too: settings:change, with the changes as its detail.
 document.addEventListener('settings:change', ({ detail }) => settingsPage.change(detail));
@@ -160,11 +208,19 @@ document.addEventListener('focusin', ({ target }) => target.matches('select') &&
   signal: untouched.signal,
 });
 
-// As in other Mac apps.
+isNarrow.addEventListener('change', () => settings && renderSidebar());
+
+// As in other Mac apps. In the Terminal, the sizes are those of its text, see there.
 window.addEventListener('keydown', (event) => {
-  if (event.key !== ',' || !event.metaKey || event.ctrlKey || event.altKey) return;
+  if (!event.metaKey || event.ctrlKey || event.altKey) return;
+  const steps = stepsOf(event);
+  if (event.key !== ',' && !steps) return;
   event.preventDefault();
-  if (!isConfirming()) show(settingsPage);
+  if (isConfirming()) return;
+  if (steps) {
+    const interfaceZoom = zoomAfter('interfaceZoom', settings.interfaceZoom ?? NORMAL, steps);
+    if (interfaceZoom !== settings.interfaceZoom) settingsPage.change({ interfaceZoom });
+  } else show(settingsPage);
 });
 
 // The web view would open a dropped file in place of the app.

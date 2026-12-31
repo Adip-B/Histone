@@ -20,11 +20,26 @@ _histone_remember() {
 }
 [[ -o interactive && -r $_histone_history ]] && precmd_functions+=(_histone_remember)
 
-# Tells Histone where a prompt begins and when a command starts, with the marks that
-# many terminals know. So a tab that comes back doesn't show its last prompt twice.
-_histone_prompt() { builtin printf '\e]133;A\a' }
-_histone_command() { builtin printf '\e]133;C\a' }
-if [[ -o interactive ]]; then
+# Tells Histone where a prompt begins, and which command starts and how it ends, with
+# the marks that many terminals know.
+_histone_prompt() {
+  local code=$?
+  emulate -L zsh
+  if (( ${+_histone_since} )); then
+    builtin printf '\e]133;D;%d;duration=%.0f\a' $code $(( (EPOCHREALTIME - _histone_since) * 1000 ))
+    unset _histone_since
+  fi
+  builtin printf '\e]133;A\a'
+}
+_histone_command() {
+  emulate -L zsh
+  typeset -g _histone_since=$EPOCHREALTIME
+  local text=${1//\%/%25}
+  # A script that was pasted is too long to be shown anywhere.
+  (( ${#text} > 2000 )) && text=
+  builtin printf '\e]133;C;cmdline_url=%s\a' ${${text//$'\n'/%0a}//[[:cntrl:]]/}
+}
+if [[ -o interactive ]] && zmodload -F zsh/datetime p:EPOCHREALTIME; then
   precmd_functions+=(_histone_prompt)
   preexec_functions+=(_histone_command)
 fi

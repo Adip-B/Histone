@@ -8,16 +8,21 @@
 // the middle, and a status line below that also holds the buttons.
 
 import { createPortManager } from './ports.js';
-import { createCommandRecorder, screenOf } from './terminal/command-recorder.js';
+import { decode } from './shared/ascii.js';
 import { readColor, toHex } from './shared/colors.js';
 import { confirm, isConfirming } from './shared/confirm.js';
 import { ICONS } from './shared/icons.js';
 import { closeMenu, openMenu } from './shared/menu.js';
-import { NORMAL, zoomBy } from './shared/zoom.js';
+import { stepsOf, zoomAfter } from './shared/zoom.js';
+import { againIn } from './terminal/again.js';
 import { createFinder } from './terminal/find.js';
 import { add, freeName, groupsOf, membersOf, regroup } from './terminal/groups.js';
-import { createLinkProvider } from './terminal/links.js';
-import { endOf, linesBelow, promptOf, takeSnapshot } from './terminal/snapshot.js';
+import { createGroupLabel, createTabLabel, editName, portsText } from './terminal/labels.js';
+import { describePreset, presetFor } from './terminal/presets.js';
+import { asNew, panesOf, stillRunning } from './terminal/saved.js';
+import { connect, describeEnd, hasFailed, openLink, Shell } from './terminal/shell.js';
+import { createSplit, hasRoomToSplit } from './terminal/split.js';
+import { describeState, formatDuration, isStopped, kindOf, worstOf } from './terminal/status.js';
 import { createWelcome } from './terminal/welcome.js';
 import { createWorkspacesPopover } from './terminal/workspaces.js';
 
@@ -26,8 +31,8 @@ const { listen } = window.__TAURI__.event;
 
 /** xterm.js and the add-on that fits it to its pane. */
 const ENGINE = ['vendor/xterm/xterm.js', 'vendor/xterm/addon-fit.js'];
-const SCROLLBACK_LINES = 2000;
-const HISTORY_LIMIT = 100;
+/** The one that draws with the graphics chip. */
+const GPU_ENGINE = 'vendor/xterm/addon-webgl.js';
 /** Long enough for a `cd` to have taken effect. */
 const SAVE_DELAY_MS = 400;
 /** Screens are saved once nothing has been printed for this long. */
@@ -50,10 +55,10 @@ const TEXT_SIZE = 12.5;
 
 /** So many closed tabs can be opened again. */
 const CLOSED_LIMIT = 10;
-/** Said below what a program had printed when it was ended. */
-const ENDED_NOTE = '\x1b[0;2m[No longer running]\x1b[0m\r\n';
-/** Ctrl+E and Ctrl+U: to the end of the line, then delete all of it. */
-const EMPTY_LINE = '\x05\x15';
+/** A tab has room for this many shells. */
+const MOST_SHELLS = 4;
+/** macOS is told about commands that took this long. */
+const LONG_MS = 10_000;
 /** How long a note stays in the status line. */
 const NOTE_MS = 4000;
 
@@ -64,7 +69,7 @@ const NAMED_PROGRAMS = 5;
 
 const TEMPLATE = `
   <div class="terminal-bar" data-tauri-drag-region="deep">
-    <h2 class="terminal-heading">Terminal</h2>
+    <h2 class="terminal-heading" data-ref="heading">Terminal</h2>
     <div class="terminal-tabs" data-ref="tabs" role="tablist" aria-label="Terminals"></div>
     <button class="terminal-button terminal-add" data-ref="add" type="button" aria-label="New tab" title="New tab (⌘T)">${ICONS.plus}</button>
   </div>
@@ -78,7 +83,10 @@ const TEMPLATE = `
     <span class="terminal-branch" data-ref="branch" title="Git branch" hidden></span>
     <button class="line-button terminal-below" data-ref="below" type="button" title="Go to the end" hidden></button>
     <span class="terminal-note" data-ref="note" role="status"></span>
+    <span class="terminal-result" data-ref="result"></span>
     <span class="terminal-gap"></span>
+    <button class="line-button" data-ref="hiddenButton" type="button" title="Lines answered with 304. Click to show them" hidden></button>
+    <button class="line-button" data-ref="splitButton" type="button" aria-label="Split" title="Split: a second shell beside this one (⌘D), or below it (⇧⌘D)">${ICONS.split}</button>
     <button class="line-button" data-ref="portsButton" type="button" aria-label="Ports" title="Open ports" aria-expanded="false">${ICONS.ports}ports<span class="count" data-ref="portsCount" hidden></span></button>
     <button class="line-button" data-ref="workspacesButton" type="button" aria-label="Workspaces" title="Saved tab arrangements" aria-haspopup="dialog">${ICONS.workspaces}workspaces</button>
     <span class="terminal-size" data-ref="size"></span>
@@ -96,7 +104,14 @@ let onStage = false;
 let ready = null; // Settles when tabs can be opened
 let isReady = false;
 const tabs = [];
-let active = null;
+let active = null; // The tab in front
+
+/** The shell that is used. */
+const front = () => active?.focused;
+const allShells = () => tabs.flatMap(({ shells }) => shells);
+const tabOf = (shell) => tabs.find(({ shells }) => shells.includes(shell));
+/** For macOS, a window behind others is still in sight. */
+const isWatched = (shell) => onStage && tabOf(shell) === active && !document.hidden;
 
 /* ------------------------------------------------------------- Lifecycle */
 
@@ -105,6 +120,8 @@ function mount(container) {
   container.append(root);
   // Colors may have changed while it was away.
   welcome.repaint();
+  // Only there above vertical tabs.
+  if (refs.heading.offsetWidth) decode(refs.heading, 'Terminal');
   onStage = true;
   window.addEventListener('keydown', onShortcut, true);
   window.addEventListener('resize', fitActive);
@@ -112,6 +129,7 @@ function mount(container) {
 
   if (active) activate(active);
   else start();
+  drawWithGpu();
 }
 
 function unmount() {
@@ -122,6 +140,7 @@ function unmount() {
   finder.close({ refocus: false });
   closeMenu();
   portManager.pause();
+  drawWithGpu();
   root.remove();
 }
 
@@ -135,16 +154,25 @@ function build() {
   }
   refs.add.addEventListener('click', () => openTab());
   refs.below.addEventListener('click', () => {
-    active?.term.scrollToBottom();
-    active?.term.focus();
+    front()?.shown.scrollToBottom();
+    focusShell();
   });
   welcome = createWelcome(refs.panes);
-  finder = createFinder(refs.panes, { getTerm: () => active?.term, onClose: focusShell });
+  refs.splitButton.addEventListener('click', () => split(false, { isEitherWay: true }));
+  refs.hiddenButton.addEventListener('click', () => {
+    changeSettings({ hideNotModified: false });
+    focusShell();
+  });
+  finder = createFinder({
+    getShell: front,
+    onToggle: (name, isOn) => changeSettings({ [name]: isOn }),
+    onClose: focusShell,
+  });
   buildWorkspaces();
   portManager = createPortManager(refs.portsPanel, {
     showTab(id) {
-      const tab = tabs.find((candidate) => candidate.id === id);
-      if (tab) activate(tab);
+      const shell = allShells().find((candidate) => candidate.id === id);
+      if (shell) focusOn(shell);
     },
     portsChanged(ports) {
       const count = ports.length;
@@ -155,7 +183,7 @@ function build() {
     },
     toggled(isOpen) {
       refs.portsButton.ariaExpanded = String(isOpen);
-      if (!isOpen) active?.term.focus();
+      if (!isOpen) focusShell();
     },
   });
   refs.portsButton.addEventListener('click', portManager.toggle);
@@ -164,13 +192,14 @@ function build() {
   sight = new IntersectionObserver(noticeSight);
   const repaint = () => {
     const theme = readTheme();
-    for (const { term } of tabs) term.options.theme = theme;
+    for (const shell of allShells()) shell.setOptions({ theme });
     welcome.repaint();
   };
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', repaint);
   document.addEventListener('settings:applied', repaint);
   document.addEventListener('settings:applied', turnTabs);
-  document.addEventListener('settings:applied', resizeText);
+  document.addEventListener('settings:applied', applyChoices);
+  document.addEventListener('visibilitychange', drawWithGpu);
   turnTabs();
   window.addEventListener('beforeunload', () => saveSession({ now: true }));
   ready = prepare();
@@ -185,17 +214,57 @@ function turnTabs() {
 const zoomOf = () => Number(document.documentElement.dataset.terminalZoom);
 const textSize = () => (TEXT_SIZE * zoomOf()) / 100;
 
-function resizeText() {
-  const size = textSize();
-  if (tabs.every(({ term }) => term.options.fontSize === size)) return;
-  for (const { term } of tabs) term.options.fontSize = size;
-  fitActive();
+/** What the settings say about the text and the cursor, in the words of xterm.js. */
+function readChoices() {
+  const { cursorStyle, cursorBlink } = document.documentElement.dataset;
+  return {
+    cursorBlink: cursorBlink !== 'false',
+    cursorStyle: cursorStyle ?? 'block',
+    fontFamily: token('--font-terminal'),
+    fontSize: textSize(),
+  };
 }
 
-/** The settings keep it, and tell `resizeText`. */
+/** What they say about the logs of servers. */
+function readFilters() {
+  const { hideNotModified, markErrors } = document.documentElement.dataset;
+  return { hideNotModified: hideNotModified === 'true', markErrors: markErrors !== 'false' };
+}
+
+let filters = '';
+
+function applyChoices() {
+  const choices = readChoices();
+  // Every one of them, not only up to the first that is new.
+  const isNew = allShells().filter((shell) => shell.setOptions(choices)).length > 0;
+  if (isNew) fitActive();
+  const wanted = readFilters();
+  if (JSON.stringify(wanted) !== filters) {
+    filters = JSON.stringify(wanted);
+    for (const shell of allShells()) shell.setFilters(wanted);
+    finder.refresh();
+    renderStatus();
+  }
+  drawWithGpu();
+}
+
+let gpuEngine = null;
+
+/** Only what can be seen, as it takes memory. */
+async function drawWithGpu() {
+  const isWanted = document.documentElement.dataset.gpuDrawing !== 'false';
+  if (isWanted && isReady && tabs.length) await (gpuEngine ??= loadScript(GPU_ENGINE).catch(console.warn));
+  for (const shell of allShells()) shell.setGpu(isWanted && isReady && isWatched(shell));
+}
+
+function changeSettings(changes) {
+  document.dispatchEvent(new CustomEvent('settings:change', { detail: changes }));
+}
+
+/** The settings keep it, and tell `applyChoices`. */
 function zoomTo(terminalZoom) {
   if (terminalZoom !== zoomOf()) {
-    document.dispatchEvent(new CustomEvent('settings:change', { detail: { terminalZoom } }));
+    changeSettings({ terminalZoom });
   }
   note(`Text size ${terminalZoom}%`);
 }
@@ -203,8 +272,7 @@ function zoomTo(terminalZoom) {
 async function prepare() {
   await Promise.all([
     ...ENGINE.map(loadScript),
-    listen('terminal:data', ({ payload }) => route(payload.id, receive)),
-    listen('terminal:exit', ({ payload }) => route(payload.id, end)),
+    connect(HOOKS),
     listen('terminal:quit', ({ payload }) => quit(payload)),
     loadState(),
   ]);
@@ -224,177 +292,99 @@ function loadScript(src) {
 /** Fills an empty view: with the last session the first time, if wanted. */
 async function start() {
   await ready;
+  const running = started ? [] : await invoke('terminal_sessions');
   // The user may have opened a tab or left in the meantime.
   if (!tabs.length) {
     if (!onStage) return;
     const { auto_restore: wanted, last_session: last } = persisted;
     const isComingBack = !started && wanted && last?.tabs.length > 0;
-    if (!started && !(isComingBack && last.tabs[last.active_index]?.screen)) welcome.show();
-    if (isComingBack) openArrangement(last);
-    else openTab();
+    if (running.length) comeBack(last, running);
+    else if (isComingBack) openArrangement(last);
+    const isEmpty = !(running.length || (isComingBack && last.tabs[last.active_index]?.screen));
+    if (!started && isEmpty) welcome.show();
+    if (!tabs.length) openTab();
   }
   started = true;
+}
+
+/** The page has started over while these shells went on. */
+function comeBack(last, running) {
+  const left = new Set(running);
+  const saved = (last?.tabs ?? []).map((tab) => stillRunning(tab, left));
+  const wasFront = saved[last?.active_index];
+  const kept = saved.filter(Boolean);
+  openTabs({
+    tabs: [...kept, ...[...left].map((session) => ({ session }))],
+    groups: last?.groups ?? [],
+    active_index: Math.max(0, kept.indexOf(wasFront)),
+  });
+}
+
+/** Whether there is something that only the Terminal can show, or ask about. */
+async function isRunning() {
+  return (await invoke('terminal_sessions').catch(() => []))?.length > 0;
 }
 
 /* ------------------------------------------------------------------ Tabs */
 
 /** Opens a tab, as a saved one if given. */
-async function openTab(
-  { title = '', cwd = '', history = [], screen = '', text = '', group = null } = {},
-  { show = true } = {},
-) {
+async function openTab(saved = {}, { show = true } = {}) {
   // Only the very first time. After that, the tab has to be there at once.
   if (!isReady) await ready;
-  const tab = createTab({ title, cwd, history, screen, group });
+  const { title = '', group = null, stacked = false, shares } = saved;
+  const tab = createTab({ name: title, group, isStacked: stacked });
   add(tabs, tab);
+  for (const pane of panesOf(saved)) addShell(tab, pane);
+  tab.focused = tab.shells[0];
+  arrangeShells(tab, shares);
+  // Those that open in the background are measured now, while they can be seen.
+  for (const shell of tab.shells) shell.fit();
   if (show) activate(tab);
   else render();
   scheduleSave();
 
   await afterLayout();
-  if (!tabs.includes(tab)) return;
-  fitActive();
-  // Before the new shell prints its prompt below.
-  if (screen) await showAgain(tab);
-  else if (text) {
-    await new Promise((resolve) => tab.term.write(text, resolve));
-    screenChanged(tab);
-  }
-  if (!tabs.includes(tab)) return;
-
-  const { cols, rows } = tab.term;
-  Object.assign(tab, { cols, rows });
-  spawning += 1;
-  let id;
-  try {
-    id = await invoke('terminal_spawn', { cols, rows, cwd: cwd || null, history: tab.history });
-  } catch (error) {
-    finish(tab, `Could not start a shell: ${error}`);
-    return;
-  } finally {
-    spawning -= 1;
-  }
-  if (!tabs.includes(tab)) {
-    invoke('terminal_kill', { id });
-    if (!spawning) early.length = 0;
-    return;
-  }
-  tab.id = id;
-  for (const [from, handle] of early.splice(0)) route(from, handle);
-  // Whatever happened to the tab in the meantime.
-  syncSize(tab);
-  sendInput(tab, '');
-  // Now that there is a folder to ask for.
-  scheduleSave();
+  await Promise.all(tab.shells.map((shell) => shell.start()));
 }
 
-function createTab({ title, cwd, history, screen, group }) {
-  const pane = document.createElement('div');
-  pane.className = 'terminal-pane';
-  refs.panes.append(pane);
-
-  const label = document.createElement('button');
-  label.type = 'button';
-  label.className = 'terminal-tab-label';
-  label.role = 'tab';
-  const [number, text, port, mark] = ['number', 'title', 'port', 'mark'].map((part) => {
-    const element = document.createElement('span');
-    element.className = `terminal-tab-${part}`;
-    return element;
-  });
-  label.append(number, text, port, mark);
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.className = 'terminal-button';
-  close.innerHTML = ICONS.close;
-  const header = document.createElement('div');
-  header.className = 'terminal-tab';
-  header.append(label, close);
-
-  const term = new window.Terminal({
-    cursorBlink: true,
-    fontFamily: token('--font-terminal'),
-    fontSize: textSize(),
-    lineHeight: 1.15,
-    // Rescues text a program prints in nearly the background's color, such as
-    // white on a light background.
-    minimumContrastRatio: 3,
-    scrollback: SCROLLBACK_LINES,
-    theme: readTheme(),
-    // For links that a program has put behind other words.
-    linkHandler: {
-      activate: (event, url) => event.metaKey && openLink(url),
-      hover: (_, url) => showLink(url),
-      leave: () => showLink(''),
-    },
-  });
-  term.registerLinkProvider(createLinkProvider(term, { hover: showLink, open: openLink }));
-  const fit = new window.FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(pane);
-  sight.observe(pane);
-  // Tabs that open in the background are measured now, while still visible.
-  if (pane.offsetWidth) fit.fit();
-
+function createTab({ name, group, isStacked }) {
   const tab = {
-    id: null, // The backend's session, while the shell runs
-    name: title, // Given by the user
-    shellTitle: 'Shell', // Set by the shell, shown when there is no name
-    cwd, // As last seen
-    branch: null, // Of that folder
+    name, // Given by the user
     group, // The group it belongs to, or null
-    ports: [], // Open ones of programs that were started in it
-    hasAddress: false, // Something printed one since the last Enter
     news: '', // "output" or "bell", since the tab was last in front
     wasShown: false,
-    isInSight: true, // As xterm assumes at first, see `fitActive`
-    sighting: null,
-    history: history.slice(-HISTORY_LIMIT), // Commands for the next shell, oldest first
-    screen, // The file its screen was last saved in, if there was something on it
-    isScreenSaved: true,
-    prompt: null, // Marks where the shell's prompt begins
-    waiting: null, // Marks where the shell waits for a command, behind the prompt
-    savedPrompt: null, // The one that everything above has been saved for
-    isInCommand: false, // Between the start of a command and the next prompt
-    recorder: createCommandRecorder(screenOf(term)),
-    cols: 0, // The size the shell was last told
-    rows: 0,
-    input: '', // Typed but not sent yet
-    hasOutput: false, // Printed but not collected yet
-    drawing: null, // Settles when all of it is on the screen
-    decoder: new TextDecoder('utf-8', { ignoreBOM: true }), // Joins cut characters
-    ended: false,
-    term,
-    fit,
-    pane,
-    header,
-    label,
-    number,
-    text,
-    port,
-    mark,
-    close,
+    shells: [], // From left to right, or from the top
+    focused: null, // The one that is used
+    isStacked, // One below the other
   };
-  label.addEventListener('click', () => activate(tab));
-  label.addEventListener('dblclick', () => renameTab(tab));
-  header.addEventListener('contextmenu', (event) => openTabMenu(event, tab));
-  close.addEventListener('click', () => closeTab(tab));
-  term.onData((data) => sendInput(tab, data));
-  term.onResize(() => {
-    syncSize(tab);
-    renderStatus();
+  tab.split = createSplit(refs.panes, {
+    resized: () => tab === active && fitActive(),
+    settled: scheduleSave,
   });
-  term.onRender(() => renderBelow(tab));
-  term.onBell(() => announce(tab, 'bell'));
-  term.parser.registerOscHandler(133, (mark) => noticeMark(tab, mark));
-  term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (modes) => noticeWaiting(tab, modes));
-  term.onTitleChange((shellTitle) => {
-    if (!shellTitle.trim()) return;
-    tab.shellTitle = shellTitle;
-    renderLabel(tab);
+  tab.header = createTabLabel({
+    select: () => activate(tab),
+    rename: () => renameTab(tab),
+    menu: (event) => openTabMenu(event, tab),
+    close: () => closeTab(tab),
+    open: () => openPort(serverIn(tab).ports[0]),
+    restart: () => restart(serverIn(tab)),
+    stop: () => stop(serverIn(tab)),
   });
-  renderLabel(tab);
   return tab;
+}
+
+function addShell(tab, saved = {}, after = tab.shells.at(-1)) {
+  const shell = new Shell(tab.split.element, { ...readChoices(), theme: readTheme() }, saved);
+  shell.setFilters(readFilters());
+  sight.observe(shell.element);
+  after?.element.after(shell.element);
+  tab.shells.splice(tab.shells.indexOf(after) + 1, 0, shell);
+  return shell;
+}
+
+function arrangeShells(tab, shares) {
+  const panes = tab.shells.map(({ element }) => element);
+  tab.split.arrange(panes, { isStacked: tab.isStacked, shares });
 }
 
 function activate(tab) {
@@ -413,48 +403,137 @@ function activate(tab) {
   else welcome.show('No open terminals');
   render();
   if (changed) scheduleSave();
+  drawWithGpu();
   if (!tab || !onStage) return;
   refreshBranch();
   fitActive();
-  // What was drawn while the tab was being hidden has wrong letter widths.
-  tab.term.refresh(0, tab.term.rows - 1);
-  tab.term.focus();
+  for (const shell of tab.shells) shell.refresh();
+  tab.focused.focus();
 }
 
-/**
- * Ends the shell and lets go of everything the tab holds. The one observer that
- * all tabs share watches the area around them, so none is left behind.
- */
+/** Brings a shell to the front, with its tab. */
+function focusOn(shell) {
+  const tab = tabOf(shell);
+  if (!tab) return;
+  if (tab === active) {
+    shell.focus();
+    noticeFocus(shell); // It isn't told while the window is in the background
+  } else {
+    tab.focused = shell;
+    activate(tab);
+  }
+}
+
+/** The user has clicked into it, or it was given the focus. */
+function noticeFocus(shell) {
+  const tab = tabOf(shell);
+  if (!tab || tab !== active) return;
+  if (tab.focused !== shell) {
+    tab.focused = shell;
+    finder.close({ refocus: false });
+    refreshBranch();
+    scheduleSave();
+  }
+  renderPanes(tab);
+  renderTab(tab);
+  renderStatus();
+}
+
+/** A second shell beside the one that is used, or below it, in the same folder. */
+async function split(isStacked, { isEitherWay = false } = {}) {
+  const tab = active;
+  const shell = front();
+  if (!shell) return openTab();
+  if (tab.shells.length >= MOST_SHELLS) return note(`A tab has room for ${MOST_SHELLS} shells`);
+  const stacked = tab.shells.length > 1 ? tab.isStacked : isStacked;
+  // A tab goes one way only. A button for it has no direction in mind.
+  if (stacked !== isStacked && !isEitherWay) {
+    return note(`This tab is split ${stacked ? 'into rows. ⇧⌘D adds' : 'into columns. ⌘D adds'} another one`);
+  }
+  if (!hasRoomToSplit(shell.element, stacked)) return note('The window is too small to split this shell');
+  await shell.refreshFolder();
+  if (!tab.shells.includes(shell)) return;
+  tab.isStacked = stacked;
+  welcome.dismiss();
+  // Both get half of what the one had.
+  const at = tab.shells.indexOf(shell);
+  const shares = tab.split.shares.flatMap((share, index) => (index === at ? [share / 2, share / 2] : [share]));
+  const added = addShell(tab, { cwd: shell.cwd }, shell);
+  tab.focused = added;
+  arrangeShells(tab, shares);
+  render();
+  drawWithGpu();
+  scheduleSave();
+  added.focus();
+  await afterLayout();
+  added.start();
+}
+
+/** Side by side, or one below the other. */
+function turnSplit(tab) {
+  tab.isStacked = !tab.isStacked;
+  arrangeShells(tab, tab.split.shares);
+  scheduleSave();
+  focusShell();
+}
+
+function stepShell(by) {
+  const { shells, focused } = active;
+  if (shells.length > 1) focusOn(shells.at((shells.indexOf(focused) + by) % shells.length));
+}
+
+/** The last one takes its tab with it. */
+function closeShell(shell) {
+  const tab = tabOf(shell);
+  if (!tab) return;
+  if (tab.shells.length === 1) return closeTab(tab);
+  keepClosed({ title: '', group: tab.group, panes: [shell.keep()] });
+  const at = tab.shells.indexOf(shell);
+  const shares = [...tab.split.shares];
+  const [freed] = shares.splice(at, 1);
+  shares[Math.max(0, at - 1)] += freed;
+  tab.shells.splice(at, 1);
+  letGo(shell);
+  tab.focused = tab.shells[Math.max(0, at - 1)];
+  arrangeShells(tab, shares);
+  render();
+  scheduleSave();
+  portManager.expectChange();
+  focusShell();
+}
+
+/** Ends the shells and lets go of everything the tab holds. */
 function closeTab(tab) {
   const index = tabs.indexOf(tab);
   if (index < 0) return;
-  keepClosed(tab);
+  const { name: title, group, isStacked: stacked } = tab;
+  const panes = tab.shells.map((shell) => shell.keep());
+  keepClosed({ title, group, stacked, shares: tab.split.shares, panes });
   tabs.splice(index, 1);
-  if (tab.id !== null) invoke('terminal_kill', { id: tab.id });
-  tab.id = null;
-  tab.fit.dispose();
-  tab.term.dispose();
-  sight.unobserve(tab.pane);
-  clearTimeout(tab.sighting);
-  tab.pane.remove();
-  tab.header.remove();
+  tab.shells.forEach(letGo);
+  tab.split.remove();
+  tab.header.header.remove();
   if (tab === active) activate(tabs[index] ?? tabs[index - 1] ?? null);
   else render();
   scheduleSave();
   portManager.expectChange();
 }
 
+/** The one observer that all shells share watches the area around them. */
+function letGo(shell) {
+  sight.unobserve(shell.element);
+  clearTimeout(doubts.get(shell));
+  doubts.delete(shell);
+  shell.close();
+}
+
 /** The tabs closed last, with what was on their screens, the latest at the end. */
 const closed = [];
 
-function keepClosed(tab) {
-  const { name, cwd, history, term, isInCommand, ended, id, group } = tab;
-  const isOver = !ended && !isInCommand && linesBelow(term, tab.waiting) <= 0;
-  let text = takeSnapshot(term, isOver ? promptOf(term, tab.prompt) : endOf(term));
-  if (id !== null && isInCommand) text += ENDED_NOTE;
+function keepClosed({ title, panes: [first, ...rest], ...tab }) {
   // An empty one that nothing was done in would only be in the way.
-  if (!text && !name && !history.length) return;
-  closed.push({ title: name, cwd, history, text, group });
+  if (!title && ![first, ...rest].some(({ text, history }) => text || history.length)) return;
+  closed.push({ ...tab, title, ...first, split: rest });
   if (closed.length > CLOSED_LIMIT) closed.shift();
 }
 
@@ -463,81 +542,42 @@ function reopenTab() {
   if (last) openTab(last);
 }
 
-/* -------------------------------------------------------------- Renaming */
-
 /** An empty name gives the title back to the shell. */
 function renameTab(tab) {
   if (tab !== active) activate(tab);
-  editName(tab.label, 'Tab name', titleOf(tab), (name) => {
-    tab.name = name;
-    renderLabel(tab);
+  editName(tab.header.label, {
+    title: 'Tab name',
+    name: titleOf(tab),
+    done: focusShell,
+    keep(name) {
+      tab.name = name;
+      renderTab(tab);
+      scheduleSave();
+    },
   });
 }
 
 function renameGroup(group) {
-  editName(group.chip, 'Group name', group.name, (name) => {
-    group.name = name || group.name;
-    renderGroup(group);
+  editName(group.label.chip, {
+    title: 'Group name',
+    name: group.name,
+    done: focusShell,
+    keep(name) {
+      group.name = name || group.name;
+      renderGroup(group);
+      scheduleSave();
+    },
   });
-}
-
-/** Puts a text field in the place of `label`. `keep` gets the new name, if there is one. */
-function editName(label, title, name, keep) {
-  if (label.hidden) return;
-  const field = document.createElement('input');
-  field.className = 'terminal-rename';
-  field.ariaLabel = title;
-  field.maxLength = 60;
-  field.spellcheck = false;
-  field.value = name;
-
-  let done = false;
-  const stop = (isWanted) => {
-    if (done) return;
-    done = true;
-    field.remove();
-    label.hidden = false;
-    if (!isWanted || field.value === name) return;
-    keep(field.value.trim());
-    scheduleSave();
-  };
-  field.addEventListener('blur', () => {
-    // Still the active element when it is only the window that lost focus.
-    if (document.activeElement !== field) stop(true);
-  });
-  field.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== 'Escape') return;
-    event.preventDefault();
-    stop(event.key === 'Enter');
-    active?.term.focus();
-  });
-  label.hidden = true;
-  label.before(field);
-  field.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  field.focus();
-  field.select();
 }
 
 /* ---------------------------------------------------------------- Groups */
 
 function createGroup({ name, collapsed = false }) {
-  const chip = document.createElement('button');
-  chip.type = 'button';
-  chip.className = 'terminal-group-label';
-  const [text, count, port, mark] = ['name', 'count', 'port', 'mark'].map((part) => {
-    const element = document.createElement('span');
-    element.className = `terminal-${part === 'port' || part === 'mark' ? 'tab' : 'group'}-${part}`;
-    return element;
+  const group = { name, collapsed };
+  group.label = createGroupLabel({
+    toggle: () => toggleGroup(group),
+    menu: (event) => openGroupMenu(event, group),
   });
-  chip.innerHTML = ICONS.down;
-  chip.append(text, count, port, mark);
-  const header = document.createElement('div');
-  header.className = 'terminal-group';
-  header.append(chip);
-
-  const group = { name, collapsed, header, chip, text, count, port, mark };
-  chip.addEventListener('click', () => toggleGroup(group));
-  chip.addEventListener('contextmenu', (event) => openGroupMenu(event, group));
   return group;
 }
 
@@ -546,7 +586,7 @@ function toggleGroup(group) {
   group.collapsed = !group.collapsed;
   render();
   scheduleSave();
-  active?.term.focus();
+  focusShell();
 }
 
 function startGroup(tab) {
@@ -559,13 +599,13 @@ function moveTo(tab, group) {
   regroup(tabs, tab, group);
   render();
   scheduleSave();
-  active?.term.focus();
+  focusShell();
 }
 
 async function closeGroup(group) {
   const members = membersOf(tabs, group);
   const running = (await invoke('terminal_running')).filter(({ id }) =>
-    members.some((tab) => tab.id === id),
+    members.some(({ shells }) => shells.some((shell) => shell.id === id)),
   );
   if (running.length) {
     const question = confirm({
@@ -581,26 +621,40 @@ async function closeGroup(group) {
 /* ----------------------------------------------------------------- Menus */
 
 const focusShell = () => {
-  if (onStage) active?.term.focus();
+  if (onStage) front()?.focus();
 };
 
 function openTabMenu(event, tab) {
   // The text field has a menu of its own, with Paste.
-  if (tab.label.hidden) return;
+  if (tab.header.label.hidden) return;
   const others = groupsOf(tabs).filter((group) => group !== tab.group);
+  const ports = tab.shells.flatMap((shell) => shell.ports);
+  const server = serverIn(tab);
+  const can = controlsOf(tab);
   openMenu(event, {
     label: titleOf(tab),
     onClose: focusShell,
     items: [
-      ...(tab.history.length && !tab.ended
-        ? [{ label: 'Run last command again', keys: '⌘R', run: () => rerun(tab) }]
-        : []),
-      ...tab.ports.slice(0, NAMED_PROGRAMS).map((port) => ({
+      ...ports.slice(0, NAMED_PROGRAMS).map((port) => ({
         label: `Open localhost:${port}`,
-        run: () => openLink(`http://localhost:${port}`),
+        run: () => openPort(port),
       })),
-      ...(tab.ports.length ? [null] : []),
+      ...(can.includes('restart') ? [{ label: 'Restart', run: () => restart(server) }] : []),
+      ...(can.includes('stop') ? [{ label: 'Stop…', run: () => stop(server) }] : []),
+      ...(!server.command && server.latest && !server.ended
+        ? [{ label: 'Run last command again', keys: '⌘R', run: () => rerun(server) }]
+        : []),
+      null,
       { label: 'Rename', keys: '⇧⌘R', run: () => renameTab(tab) },
+      ...(tab === active
+        ? [
+            { label: 'Split side by side', keys: '⌘D', run: () => split(false) },
+            { label: 'Split below', keys: '⇧⌘D', run: () => split(true) },
+          ].slice(...(tab.shells.length > 1 ? [tab.isStacked ? 1 : 0, tab.isStacked ? 2 : 1] : []))
+        : []),
+      ...(tab.shells.length > 1
+        ? [{ label: tab.isStacked ? 'Put side by side' : 'Put one below the other', run: () => turnSplit(tab) }]
+        : []),
       null,
       { label: 'New group', keys: '⇧⌘G', run: () => startGroup(tab) },
       ...others.map((group) => ({ label: `Add to ${group.name}`, run: () => moveTo(tab, group) })),
@@ -608,7 +662,7 @@ function openTabMenu(event, tab) {
         ? [{ label: `Remove from ${tab.group.name}`, run: () => moveTo(tab, null) }]
         : []),
       null,
-      { label: 'Close', keys: '⌘W', run: () => closeTab(tab) },
+      { label: 'Close tab', ...(tab.shells.length === 1 && { keys: '⌘W' }), run: () => closeTab(tab) },
       ...(closed.length ? [{ label: 'Reopen closed tab', keys: '⇧⌘T', run: reopenTab }] : []),
     ],
   });
@@ -639,57 +693,111 @@ function openGroupMenu(event, group) {
 
 /* --------------------------------------------------------- Running again */
 
-/** Enters a tab's latest command once more, in place of what is on the line. */
-async function rerun(tab) {
-  const command = tab.history.at(-1);
-  if (tab.ended) return;
-  if (!command) note('No command to run again yet');
-  else if (await isIdle(tab)) enter(tab, command);
-  else note('Still running. ⌃C stops it');
+/** Enters a shell's latest command once more, in place of what is on the line. */
+async function rerun(shell) {
+  if (shell.ended) return;
+  if (!shell.latest) note('No command to run again yet');
+  else if (!(await repeat(shell))) note('Still running. ⌃C stops it');
+}
+
+/** False if something runs in the shell. */
+async function repeat(shell) {
+  if (!tabOf(shell) || !(await shell.isIdle())) return false;
+  await shell.refreshFolder();
+  shell.enter(againIn(shell.cwd, shell.latest));
+  return true;
 }
 
 /** Such as all the servers of a project, after a restart. */
 async function rerunGroup(group) {
-  const members = membersOf(tabs, group).filter(({ ended, history }) => !ended && history.length);
-  const idle = await Promise.all(members.map(isIdle));
-  const ready = members
-    .filter((_, index) => idle[index])
-    .map((tab) => ({ tab, command: tab.history.at(-1) }));
+  const shells = membersOf(tabs, group)
+    .flatMap((tab) => tab.shells)
+    .filter(({ ended, latest }) => !ended && latest);
+  const idle = await Promise.all(shells.map((shell) => shell.isIdle()));
+  const ready = shells.filter((_, index) => idle[index]);
   if (!ready.length) {
-    note(members.length ? `Everything in ${group.name} is still running` : 'No commands to run again yet');
+    note(shells.length ? `Everything in ${group.name} is still running` : 'No commands to run again yet');
     return;
   }
   const question = confirm({
     title: `Run again in ${group.name}?`,
-    text: ready.map(({ tab, command }) => `${titleOf(tab)}: ${command}`).join('\n'),
+    text: ready.map((shell) => `${titleOf(tabOf(shell))}: ${shell.latest}`).join('\n'),
     action: ready.length === 1 ? 'Run' : `Run All ${ready.length}`,
     isDanger: false,
   });
   if (!(await question.answer)) return;
-  for (const { tab, command } of ready) {
-    if (tabs.includes(tab) && (await isIdle(tab))) enter(tab, command);
+  for (const shell of ready) await repeat(shell);
+}
+
+/* -------------------------------------------------------------- Controls */
+
+/** The shell that the buttons of a tab are about: the one with the server. */
+function serverIn({ shells, focused }) {
+  return (
+    shells.find(({ ports }) => ports.length) ??
+    shells.find(({ state }) => state) ??
+    (focused.command ? focused : (shells.find(({ command }) => command) ?? focused))
+  );
+}
+
+/** Which of the buttons make sense for it. */
+function controlsOf(tab) {
+  const { ports, command, last, latest, isFullScreen, ended } = serverIn(tab);
+  // Also a server that ran before Histone was closed.
+  const wasServer = !ended && (last?.hasCrashed || kindOf(latest) === 'server');
+  const canRestart = command ? command.text && !isFullScreen : wasServer;
+  return [
+    ports.length > 0 && 'open',
+    canRestart && 'restart',
+    (command || ports.length > 0) && 'stop',
+  ].filter(Boolean);
+}
+
+const openPort = (port) =>
+  openLink({ url: `http://localhost:${port}` }).catch((error) => note(`Could not open it: ${error}`));
+
+/** Ends what runs in a shell, also in the background. Says whether it is gone. */
+async function halt(shell) {
+  const name = shell.command?.text ?? 'it';
+  note(`Stopping ${name}…`, { stays: true });
+  const { owners } = shell;
+  const isGone = await shell.stop().catch(() => false);
+  if (isGone && !shell.ended) {
+    // What isn't in front doesn't hear of that.
+    const left = (await invoke('ports_list').catch(() => [])).filter(
+      ({ pid, terminalTabId }) => terminalTabId === shell.id && owners.includes(pid),
+    );
+    for (const pid of new Set(left.map((port) => port.pid))) {
+      await invoke('ports_kill', { pid, force: false }).catch(console.error);
+    }
   }
+  note(isGone ? '' : `${name} is still running`);
+  portManager.expectChange();
+  return isGone;
 }
 
-/** Whether its shell waits for a command. One that still starts will do so. */
-async function isIdle({ id }) {
-  return id === null || invoke('terminal_at_prompt', { id });
+async function restart(shell) {
+  if (shell.ended || !shell.latest) return;
+  focusOn(shell);
+  if (shell.command && !(await halt(shell))) return;
+  await repeat(shell);
 }
 
-/** As if it had been typed, so it is also remembered like that. */
-function enter(tab, command) {
-  if (tab.recorder.started) sendInput(tab, EMPTY_LINE);
-  tab.term.paste(command);
-  sendInput(tab, '\r');
+async function stop(shell) {
+  const { command, ports } = shell;
+  const where = titleOf(tabOf(shell));
+  const question = confirm({
+    title: `Stop ${command?.text ? shorten(command.text) : 'the server'}?`,
+    text: `It runs in ${where}${ports.length ? ` and listens on ${portsText(ports)}` : ''}. If it doesn't end by itself within a few seconds, it is forced to.`,
+    action: 'Stop',
+  });
+  if ((await question.answer) && tabOf(shell)) await halt(shell);
+  focusShell();
 }
 
-/* ----------------------------------------------------------------- Links */
+const shorten = (text) => (text.length > 60 ? `${text.slice(0, 59)}…` : text);
 
-function openLink(url) {
-  invoke('open_link', { url }).catch((error) => note(`Could not open it: ${error}`));
-}
-
-const showLink = (url) => note(url && `⌘-click opens ${url}`, { stays: true });
+/* ----------------------------------------------------------------- Notes */
 
 let noteTimer = null;
 
@@ -720,7 +828,7 @@ async function quit(running) {
 
 /** With what was printed just now, unless that never ends. */
 async function saveAll() {
-  await Promise.race([Promise.all(tabs.map(drawn)), pause(DRAW_PATIENCE_MS)]);
+  await Promise.race([Promise.all(allShells().map((shell) => shell.drawn())), pause(DRAW_PATIENCE_MS)]);
   await Promise.all([saveSession(), saveScreens()]);
 }
 
@@ -730,8 +838,9 @@ function pause(milliseconds) {
 
 function listPrograms(running) {
   const lines = running.slice(0, NAMED_PROGRAMS).map(({ id, command }) => {
-    const { name, ports } = tabs.find((tab) => tab.id === id) ?? {};
-    return [name && `${name}: `, command, ports?.length && ` (${portsText(ports)})`]
+    const shell = allShells().find((candidate) => candidate.id === id);
+    const name = shell && tabOf(shell).name;
+    return [name && `${name}: `, command, shell?.ports.length && ` (${portsText(shell.ports)})`]
       .filter(Boolean)
       .join('');
   });
@@ -741,169 +850,112 @@ function listPrograms(running) {
 
 /** Marks the tabs whose programs wait for connections. */
 function showPorts(ports) {
-  const before = tabs.map((tab) => tab.ports).join();
-  for (const tab of tabs) {
+  const before = allShells().map((shell) => shell.ports).join();
+  for (const shell of allShells()) {
     const own = ports.filter(
-      ({ protocol, terminalTabId }) => protocol === 'TCP' && terminalTabId === tab.id && tab.id !== null,
+      ({ protocol, terminalTabId }) => protocol === 'TCP' && terminalTabId === shell.id && shell.id !== null,
     );
-    tab.ports = [...new Set(own.map(({ port }) => port))].sort((a, b) => a - b);
-    renderLabel(tab);
+    const numbers = [...new Set(own.map(({ port }) => port))].sort((a, b) => a - b);
+    shell.setPorts(numbers, [...new Set(own.map(({ pid }) => pid))]);
   }
+  tabs.forEach(renderTab);
   groupsOf(tabs).forEach(renderGroup);
-  if (tabs.map((tab) => tab.ports).join() !== before) showActive();
+  if (allShells().map((shell) => shell.ports).join() !== before) showActive();
   onGlance?.();
 }
 
-function portsText(ports) {
-  return ports.map((port) => `:${port}`).join(', ');
-}
+const doubts = new Map(); // Shell -> a timer
 
 /** Output can be the first sign of a server that has started or stopped. */
-function watchForServers(tab, text) {
-  if (!tab.ports.length) {
-    if (tab.hasAddress || !ADDRESS.test(text)) return;
-    tab.hasAddress = true;
+function watchForServers(shell, text) {
+  if (!shell.ports.length) {
+    if (shell.hasAddress || !ADDRESS.test(text)) return;
+    shell.hasAddress = true;
     portManager.expectChange();
     return;
   }
-  clearTimeout(tab.doubt);
-  tab.doubt = setTimeout(async () => {
-    if (tab.id === null) return;
-    if (await invoke('terminal_at_prompt', { id: tab.id })) portManager.expectChange();
-  }, REST_MS);
+  clearTimeout(doubts.get(shell));
+  const look = async () => {
+    if (shell.id !== null && (await shell.isIdle())) portManager.expectChange();
+  };
+  doubts.set(shell, setTimeout(look, REST_MS));
 }
 
 /* ---------------------------------------------------------------- Events */
 
-// Output can arrive before `terminal_spawn` has told us the session's ID.
-let spawning = 0;
-const early = [];
-
 let restTimer = null;
 
-function route(id, handle) {
-  const tab = tabs.find((candidate) => candidate.id === id);
-  if (tab) handle(tab);
-  else if (spawning) early.push([id, handle]);
-}
-
-function receive(tab) {
-  tab.hasOutput = true;
-  tab.drawing ??= draw(tab).finally(() => {
-    tab.drawing = null;
-  });
-}
-
-/** Asking for more only after drawing lets a program wait when it prints too fast. */
-async function draw(tab) {
-  while (tab.hasOutput && tab.id !== null) {
-    tab.hasOutput = false;
-    const bytes = await invoke('terminal_read', { id: tab.id });
-    const text = tab.decoder.decode(bytes, { stream: true });
-    if (!text) continue;
-    await new Promise((resolve) => tab.term.write(text, resolve));
-    screenChanged(tab);
-    announce(tab, 'output', text);
-    watchForServers(tab, text);
-  }
-}
+/** What happens in the shells, see shell.js. */
+const HOOKS = {
+  printed(shell, text) {
+    screenChanged(shell);
+    if (!text) return;
+    announce(shell, 'output');
+    watchForServers(shell, text);
+    if (shell === front()) finder.refresh();
+  },
+  rang: (shell) => announce(shell, 'bell'),
+  titled: (shell) => tabOf(shell) && renderTab(tabOf(shell)),
+  resized: (shell) => shell === front() && renderStatus(),
+  scrolled: (shell) => shell === front() && renderBelow(),
+  typed: () => welcome.dismiss(),
+  entered: () => portManager.expectChange(),
+  changed: scheduleSave,
+  stateChanged: renderState,
+  finished(shell, last) {
+    renderState(shell);
+    if (last.hadPorts) portManager.expectChange();
+    tellAbout(shell, last);
+  },
+  ended() {
+    render();
+    portManager.expectChange();
+  },
+  focused: noticeFocus,
+  hovers: (_, text) => note(text && `⌘-click opens ${text}`, { stays: true }),
+  said: (_, text) => note(text),
+  filtered(shell) {
+    if (shell !== front()) return;
+    renderStatus();
+    finder.refresh();
+  },
+};
 
 /** Something was printed, or the bell rang. */
-function announce(tab, news, text = '') {
+function announce(shell, news) {
+  const tab = tabOf(shell);
+  if (!tab) return;
   if (tab !== active) {
     // What a restored shell prints while it starts is no news.
     if (!tab.wasShown || tab.news === 'bell') return;
     tab.news = news;
-    renderLabel(tab);
+    renderTab(tab);
     if (tab.group) renderGroup(tab.group);
     return;
   }
-  if (!text) return;
-  if (tab.term.buffer.active.cursorY >= WELCOME_LINES) welcome.dismiss();
+  if (news !== 'output') return;
+  if (shell.term.buffer.active.cursorY >= WELCOME_LINES) welcome.dismiss();
   refs.pulse.classList.add('is-lit');
   clearTimeout(restTimer);
   restTimer = setTimeout(() => refs.pulse.classList.remove('is-lit'), REST_MS);
 }
 
-async function end(tab) {
-  await tab.drawing;
-  if (tabs.includes(tab)) finish(tab, 'Process completed');
-}
-
-function finish(tab, message) {
-  tab.id = null;
-  tab.ended = true;
-  tab.ports = [];
-  // Dim text, then a hidden cursor.
-  tab.term.write(`\r\n\x1b[0;2m[${message}]\x1b[0m\x1b[?25l`, () => screenChanged(tab));
-  render();
-  portManager.expectChange();
-}
-
-/**
- * Sends what was typed, one call at a time: calls that overlap could arrive in
- * a different order.
- */
-async function sendInput(tab, data) {
-  if (tab.ended) return;
-  // Not for the answers xterm.js gives to programs by itself.
-  if (data && !tab.recorder.isReply(data)) welcome.dismiss();
-  tab.input += data;
-  if (tab.sending) return;
-  tab.sending = true;
-  while (tab.input && tab.id !== null) {
-    const { id, input } = tab;
-    tab.input = '';
-    try {
-      const commands = await record(tab, input);
-      await invoke('terminal_write', { id, data: input });
-      if (commands.length) remember(tab, commands);
-      // Enter, Ctrl+C and Ctrl+D start and end programs.
-      if (/[\r\x03\x04]/.test(input)) {
-        tab.hasAddress = false;
-        portManager.expectChange();
-      }
-    } catch (error) {
-      // The shell went away in the meantime.
-      console.error(error);
-    }
+/** A build that took long is over, and the user looks at something else. */
+function tellAbout(shell, last) {
+  const { text, code, duration, wasFullScreen } = last;
+  const { notifyWhenDone } = document.documentElement.dataset;
+  const isWanted = notifyWhenDone !== 'false' && duration >= LONG_MS && !wasFullScreen;
+  if (!isWanted || isStopped(last)) return;
+  const command = shorten(text || 'The command');
+  const where = titleOf(tabOf(shell));
+  const time = formatDuration(duration);
+  if (!document.hasFocus()) {
+    const title = code ? `${command} failed` : `${command} is done`;
+    const facts = code ? `Exit ${code} after ${time}, in ${where}` : `It took ${time}, in ${where}`;
+    invoke('notify', { title, text: facts }).catch(console.error);
+  } else if (onStage && !isWatched(shell)) {
+    note(`${where}: ${command} ${code ? `failed (exit ${code})` : 'is done'}, ${time}`);
   }
-  tab.sending = false;
-}
-
-/* --------------------------------------------------------------- History */
-
-/** The commands entered by these keys, if they go to the shell itself. */
-async function record(tab, data) {
-  const { id, term, recorder } = tab;
-  if (recorder.isReply(data)) return [];
-  if (term.buffer.active.type === 'alternate') {
-    recorder.reset();
-    return [];
-  }
-  const enters = /[\r\n]/.test(data);
-  if (enters || !recorder.started) {
-    if (!(await invoke('terminal_at_prompt', { id }))) {
-      recorder.typeElsewhere(data);
-      return [];
-    }
-    if (enters) await drawn(tab);
-  }
-  return recorder.type(data);
-}
-
-function remember(tab, commands) {
-  for (const command of commands) {
-    if (command !== tab.history.at(-1)) tab.history.push(command);
-  }
-  tab.history = tab.history.slice(-HISTORY_LIMIT);
-  scheduleSave();
-}
-
-/** Resolves once everything received so far is on the screen. */
-async function drawn({ term, drawing }) {
-  await drawing;
-  await new Promise((resolve) => term.write('', resolve));
 }
 
 /* ------------------------------------------------------------ Saved tabs */
@@ -923,32 +975,30 @@ function describeTabs() {
   const groups = groupsOf(tabs);
   return {
     activeIndex: Math.max(0, tabs.indexOf(active)),
-    tabs: tabs.map(({ name, cwd, history, screen, group }) => ({
-      title: name,
-      cwd,
-      history,
-      screen,
-      group: group && groups.indexOf(group),
-    })),
+    tabs: tabs.map(({ name, shells, group, isStacked, split: { shares } }) => {
+      const [first, ...others] = shells.map((shell) => shell.describe());
+      return {
+        title: name,
+        group: group && groups.indexOf(group),
+        ...first,
+        split: others,
+        stacked: isStacked,
+        shares: others.length ? shares : [],
+      };
+    }),
     groups: groups.map(({ name, collapsed }) => ({ name, collapsed })),
   };
 }
 
 async function refreshFolders() {
-  await Promise.all(
-    tabs.map(async (tab) => {
-      if (tab.id === null) return;
-      const cwd = await invoke('terminal_get_cwd', { id: tab.id }).catch(() => null);
-      if (cwd) tab.cwd = cwd;
-    }),
-  );
+  await Promise.all(allShells().map((shell) => shell.refreshFolder()));
 }
 
 async function refreshBranch() {
-  const tab = active;
-  if (!tab?.cwd) return;
-  tab.branch = await invoke('terminal_git_branch', { cwd: tab.cwd }).catch(() => null);
-  if (tab === active) renderStatus();
+  const shell = front();
+  if (!shell?.cwd) return;
+  shell.branch = await invoke('terminal_git_branch', { cwd: shell.cwd }).catch(() => null);
+  if (shell === front()) renderStatus();
 }
 
 let saveTimer = null;
@@ -986,8 +1036,12 @@ function inTurn(save) {
   return saved;
 }
 
-/** Opens an arrangement's tabs next to the open ones. */
-function openArrangement({ tabs: saved, groups: savedGroups, active_index: index }) {
+/** Opens an arrangement's tabs next to the open ones, with new shells. */
+function openArrangement(arrangement) {
+  openTabs({ ...arrangement, tabs: arrangement.tabs.map(asNew) });
+}
+
+function openTabs({ tabs: saved, groups: savedGroups, active_index: index }) {
   const groups = savedGroups.map(createGroup);
   saved.forEach((tab, position) => {
     openTab({ ...tab, group: groups[tab.group] ?? null }, { show: position === index });
@@ -998,7 +1052,7 @@ function openArrangement({ tabs: saved, groups: savedGroups, active_index: index
 async function restore(arrangement) {
   const old = [...tabs];
   const idle = await Promise.all(
-    old.map((tab) => tab.id === null || invoke('terminal_at_prompt', { id: tab.id })),
+    old.map(async ({ shells }) => (await Promise.all(shells.map((shell) => shell.isIdle()))).every(Boolean)),
   );
   openArrangement(arrangement);
   old.filter((_, index) => idle[index]).forEach(closeTab);
@@ -1011,11 +1065,15 @@ function buildWorkspaces() {
       if (!tabs.length) throw 'There are no open tabs to save';
       await refreshFolders();
       const saved = await inTurn(async () => {
-        const open = [...tabs];
+        const open = tabs.map(({ shells }) => [...shells]);
         const arrangement = describeTabs();
         // Copies, as the open tabs go on.
-        for (const [index, tab] of open.entries()) {
-          arrangement.tabs[index].screen = await storeScreen(tab, null);
+        for (const [index, shells] of open.entries()) {
+          const saved = arrangement.tabs[index];
+          for (const [at, pane] of [saved, ...saved.split].entries()) {
+            pane.screen = await shells[at].store(null);
+            pane.session = null;
+          }
         }
         return invoke('terminal_save_arrangement', { name, ...arrangement });
       });
@@ -1030,51 +1088,110 @@ function buildWorkspaces() {
       persisted.arrangements = persisted.arrangements.filter((saved) => saved.id !== id);
     },
     async setAutoRestore(on) {
-      for (const tab of tabs) {
+      for (const shell of allShells()) {
         // Without it, nothing needs the screens of the open tabs.
-        if (!on) tab.screen = '';
-        tab.savedPrompt = null;
-        tab.isScreenSaved = false;
+        if (!on) shell.screen = '';
+        shell.savedPrompt = null;
+        shell.isScreenSaved = false;
       }
       await saveSession({ autoRestore: on });
       persisted.auto_restore = on;
       await saveScreens();
     },
+    findPresets: () => invoke('presets_find', { folders: [...new Set(allShells().map(({ cwd }) => cwd))].filter(Boolean) }),
+    startPreset,
+    forgetPreset: ({ path }) => invoke('presets_forget', { path }),
+    writePreset,
     onClose: focusShell,
   });
 }
 
-/* --------------------------------------------------------------- Screens */
+/* --------------------------------------------------------------- Presets */
 
-// What is on a tab's screen is saved as well, so that the tab looks the same when it
-// comes back. Only its last prompt is left out, as the new shell prints one.
-
-/** Shells say with "133;A" that a prompt begins, and with "133;C" that a command does. */
-function noticeMark(tab, mark) {
-  if (/^A(;|$)/.test(mark)) {
-    tab.prompt?.dispose();
-    tab.prompt = tab.term.registerMarker(0) ?? null;
-    tab.waiting?.dispose();
-    tab.waiting = null;
-    tab.isInCommand = false;
-  } else if (/^C(;|$)/.test(mark)) tab.isInCommand = true;
+/** Starts everything in a `.histone.json` that doesn't run yet. False if not wanted. */
+async function startPreset(preset) {
+  const { path, text, name, tabs: wanted } = preset;
+  if (!preset.isAgreed) {
+    const question = confirm({
+      title: `Start ${name}?`,
+      text: `${path} runs these commands. Histone asks again only if the file changes.\n\n${describePreset(preset)}`,
+      action: 'Start',
+      isDanger: false,
+    });
+    if (!(await question.answer)) return false;
+    await invoke('presets_agree', { path, text });
+  }
+  await refreshFolders();
+  const group = groupsOf(tabs).find((candidate) => candidate.name === name) ?? createGroup({ name });
+  const members = membersOf(tabs, group);
+  let isFirst = true;
+  for (const { name: title, panes } of wanted) {
+    // One that is open already goes on, or runs its commands again.
+    const open = members.find(
+      (tab) =>
+        tab.name === title &&
+        tab.shells.length === panes.length &&
+        tab.shells.every(({ cwd, ended }, index) => !ended && cwd === panes[index].folder),
+    );
+    if (open) {
+      members.splice(members.indexOf(open), 1);
+      if (isFirst) activate(open);
+      for (const [index, shell] of open.shells.entries()) {
+        const { command } = panes[index];
+        if (command && (await shell.isIdle())) shell.enter(command);
+      }
+    } else {
+      const [first, ...others] = panes.map(({ folder, command }) => ({ cwd: folder, command }));
+      openTab({ title, group, ...first, split: others }, { show: isFirst });
+    }
+    isFirst = false;
+  }
   return true;
 }
 
-/** Once its prompt is there, zsh asks for pasted text to be marked (mode 2004). */
-function noticeWaiting(tab, modes) {
-  if (modes.includes(2004) && tab.prompt && !tab.isInCommand) {
-    tab.waiting?.dispose();
-    tab.waiting = tab.term.registerMarker(0) ?? null;
+/** Writes the open tabs, or those of the group in front, to a `.histone.json`. */
+async function writePreset() {
+  await refreshFolders();
+  const group = active?.group;
+  const members = (group ? membersOf(tabs, group) : tabs).map((tab) => ({
+    name: tab.name,
+    panes: tab.shells.map(({ cwd, command, latest }) => ({
+      folder: cwd,
+      command: againIn(cwd, command?.text || (kindOf(latest) === 'server' ? latest : '')),
+    })),
+  }));
+  if (!members.length) throw 'There are no open tabs to write down';
+  const preset = presetFor(members);
+  if (!preset) throw 'The open tabs have no folder in common. Put those of one project in a group first';
+  const { folder, tabs: written } = preset;
+  const name = group?.name || folder.split('/').at(-1);
+  const question = confirm({
+    title: 'Write .histone.json?',
+    text: `In ${folder}, with these commands:\n\n${describePreset({ folder, tabs: members })}`,
+    action: 'Write',
+    isDanger: false,
+  });
+  if (!(await question.answer)) return;
+  try {
+    await invoke('presets_write', { folder, name, tabs: written, replace: false });
+  } catch (error) {
+    if (error !== 'exists') throw error;
+    const again = confirm({
+      title: 'Replace .histone.json?',
+      text: `${folder} already has one. What is in it would be lost.`,
+      action: 'Replace',
+    });
+    if (await again.answer) await invoke('presets_write', { folder, name, tabs: written, replace: true });
   }
-  return false; // It is still for xterm to do.
 }
+
+/* --------------------------------------------------------------- Screens */
 
 let screenTimer = null;
 let screenDeadline = 0;
 
-function screenChanged(tab) {
-  tab.isScreenSaved = false;
+function screenChanged(shell) {
+  shell.isScreenSaved = false;
   const now = performance.now();
   if (screenTimer === null) screenDeadline = now + SCREEN_DELAY_MS;
   clearTimeout(screenTimer);
@@ -1088,92 +1205,35 @@ async function saveScreens() {
   if (!persisted.auto_restore) return;
   await inTurn(async () => {
     let isNew = false;
-    for (const tab of tabs.filter(({ isScreenSaved }) => !isScreenSaved)) {
-      tab.isScreenSaved = true; // Until something else is printed
-      // Typing at the prompt changes nothing above it.
-      const isWaiting = !tab.isInCommand && !linesBelow(tab.term, tab.waiting);
-      const prompt = isWaiting ? tab.prompt : null;
-      if (prompt && prompt === tab.savedPrompt) continue;
-      tab.savedPrompt = prompt;
-      const screen = await storeScreen(tab, isShared(tab) ? null : tab.screen);
-      isNew ||= screen !== tab.screen;
-      tab.screen = screen;
+    for (const shell of allShells().filter((candidate) => candidate.hasNews())) {
+      const screen = await shell.store(isShared(shell) ? null : shell.screen);
+      isNew ||= screen !== shell.screen;
+      shell.screen = screen;
     }
     if (isNew && started) await saveTabs();
   });
 }
 
-/** Whether a workspace or another tab came back from the same file. */
-function isShared(tab) {
-  const others = [...persisted.arrangements.flatMap((saved) => saved.tabs), ...tabs];
-  return others.some((other) => other !== tab && other.screen === tab.screen);
-}
-
-/** Writes a tab's screen to the file `screen`, or a new one. Returns its name. */
-async function storeScreen(tab, screen) {
-  const { id, term } = tab;
-  const isAtPrompt = id !== null && (await invoke('terminal_at_prompt', { id }));
-  // It may have been closed in the meantime.
-  if (!tabs.includes(tab)) return '';
-  // What programs in the background print comes after the prompt, so that has to stay.
-  const isOver = isAtPrompt && !tab.isInCommand && linesBelow(term, tab.waiting) <= 0;
-  let text = takeSnapshot(term, isOver ? promptOf(term, tab.prompt) : endOf(term));
-  // Nothing is started again, though the screen may look like it.
-  if (id !== null && !isAtPrompt) text += ENDED_NOTE;
-  return text && invoke('terminal_save_screen', { screen: screen || null, text });
-}
-
-async function showAgain(tab) {
-  try {
-    const text = await invoke('terminal_load_screen', { screen: tab.screen });
-    await new Promise((resolve) => tab.term.write(new Uint8Array(text), resolve));
-  } catch (error) {
-    // The tab is still good without it.
-    console.error(error);
-  }
+/** Whether a workspace or another shell came back from the same file. */
+function isShared(shell) {
+  const saved = persisted.arrangements.flatMap((arrangement) => arrangement.tabs.flatMap(panesOf));
+  return [...saved, ...allShells()].some((other) => other !== shell && other.screen === shell.screen);
 }
 
 /* ------------------------------------------------------------------ Size */
 
 let sight = null;
 
-/**
- * A terminal that comes back is out of sight for xterm until the next frame. A
- * new size would wait until then, but not its scroll bar, which would keep the
- * height of the old one. So `noticeSight` calls this again.
- */
 function fitActive() {
-  // A detached or hidden terminal has no size to fit to.
-  if (onStage && active?.isInSight && active.pane.offsetWidth) active.fit.fit();
+  if (onStage) active?.shells.forEach((shell) => shell.fit());
 }
 
 function noticeSight(entries) {
   for (const { target, isIntersecting } of entries) {
-    const tab = tabs.find(({ pane }) => pane === target);
-    if (!tab) continue;
-    clearTimeout(tab.sighting);
-    if (!isIntersecting) {
-      tab.isInSight = false;
-      continue;
-    }
-    // xterm's own observer hears of it at the same time, and has to go first.
-    tab.sighting = setTimeout(() => {
-      tab.isInSight = true;
-      fitActive();
-    });
+    allShells()
+      .find(({ element }) => element === target)
+      ?.setInSight(isIntersecting, fitActive);
   }
-}
-
-/** Tells the shell its size, one call at a time so that the last one wins. */
-async function syncSize(tab) {
-  if (tab.resizing) return;
-  tab.resizing = true;
-  while (tab.id !== null && (tab.cols !== tab.term.cols || tab.rows !== tab.term.rows)) {
-    const { cols, rows } = tab.term;
-    Object.assign(tab, { cols, rows });
-    await invoke('terminal_resize', { id: tab.id, cols, rows }).catch(console.error);
-  }
-  tab.resizing = false;
 }
 
 function afterLayout() {
@@ -1186,16 +1246,18 @@ function render() {
   if (!root) return;
   arrange();
   tabs.forEach((tab, index) => {
+    const { header, label, number } = tab.header;
     // The key that brings it to the front, together with ⌘.
-    tab.number.textContent = index < 9 ? index + 1 : '';
-    tab.pane.hidden = tab !== active;
-    tab.label.ariaSelected = String(tab === active);
-    tab.header.classList.toggle('is-active', tab === active);
-    tab.header.classList.toggle('is-ended', tab.ended);
-    tab.header.classList.toggle('is-grouped', Boolean(tab.group));
-    tab.header.classList.toggle('is-last', tabs[index + 1]?.group !== tab.group);
-    tab.header.hidden = Boolean(tab.group?.collapsed) && tab !== active;
-    renderLabel(tab);
+    number.textContent = index < 9 ? index + 1 : '';
+    tab.split.element.hidden = tab !== active;
+    label.ariaSelected = String(tab === active);
+    header.classList.toggle('is-active', tab === active);
+    header.classList.toggle('is-ended', tab.shells.every(({ ended }) => ended));
+    header.classList.toggle('is-grouped', Boolean(tab.group));
+    header.classList.toggle('is-last', tabs[index + 1]?.group !== tab.group);
+    header.hidden = Boolean(tab.group?.collapsed) && tab !== active;
+    renderTab(tab);
+    renderPanes(tab);
   });
   groupsOf(tabs).forEach(renderGroup);
   showActive();
@@ -1205,13 +1267,13 @@ function render() {
 
 /** There may be more tabs than fit. */
 function showActive() {
-  active?.header.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  active?.header.header.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 /** Puts the tabs in order, each group behind its name. */
 function arrange() {
-  const strip = tabs.flatMap(({ group, header }, index) =>
-    group && group !== tabs[index - 1]?.group ? [group.header, header] : [header],
+  const strip = tabs.flatMap(({ group, header: { header } }, index) =>
+    group && group !== tabs[index - 1]?.group ? [group.label.header, header] : [header],
   );
   const { children } = refs.tabs;
   // Moving an element takes the focus from it, so only if something changed.
@@ -1220,60 +1282,75 @@ function arrange() {
 }
 
 function titleOf(tab) {
-  return tab.name || tab.shellTitle;
+  return tab.name || tab.focused.title;
 }
 
-const NEWS = { output: ', new output', bell: ', wants attention' };
-
-function renderLabel(tab) {
-  const title = titleOf(tab);
-  tab.text.textContent = title;
-  tab.mark.className = `terminal-tab-mark ${tab.news && `is-${tab.news}`}`;
-  const listening = renderPorts(tab.port, tab.ports);
-  tab.label.title = title + listening;
-  tab.label.ariaLabel = `${title}${listening}${tab.ended ? ', ended' : (NEWS[tab.news] ?? '')}`;
-  tab.close.ariaLabel = `Close ${title}`;
+function renderTab(tab) {
+  const states = tab.shells.map((shell) => shell.state);
+  const state = worstOf(states);
+  const shell = tab.shells[states.indexOf(state)];
+  tab.header.draw({
+    title: titleOf(tab),
+    news: tab.news,
+    ports: tab.shells.flatMap(({ ports }) => ports),
+    state,
+    about: state && describeState(state, shell.facts),
+    isEnded: tab.shells.every(({ ended }) => ended),
+    can: controlsOf(tab),
+  });
 }
 
-/** Fills the tag with the first port. Gives back all of them, in words. */
-function renderPorts(tag, ports) {
-  tag.textContent = ports.length > 1 ? `:${ports[0]} +${ports.length - 1}` : portsText(ports);
-  tag.hidden = !ports.length;
-  if (!ports.length) return '';
-  return `, open ${ports.length === 1 ? 'port' : 'ports'} ${ports.join(', ')}`;
+function renderPanes({ shells, focused }) {
+  for (const shell of shells) shell.element.classList.toggle('is-focused', shell === focused);
 }
 
 /** Collapsed, it also speaks for the tabs that can't be seen. */
 function renderGroup(group) {
   const members = membersOf(tabs, group);
   const unseen = group.collapsed ? members.filter((tab) => tab !== active) : [];
-  const news = ['bell', 'output'].find((kind) => unseen.some((tab) => tab.news === kind)) ?? '';
-  group.text.textContent = group.name;
-  group.count.textContent = members.length;
-  group.count.hidden = !group.collapsed;
-  group.mark.className = `terminal-tab-mark ${news && `is-${news}`}`;
-  const listening = renderPorts(group.port, unseen.flatMap((tab) => tab.ports));
-  group.chip.ariaExpanded = String(!group.collapsed);
-  group.chip.title = `${group.collapsed ? 'Expand' : 'Collapse'} ${group.name}`;
-  group.chip.ariaLabel = `${group.name}, ${members.length} ${members.length === 1 ? 'tab' : 'tabs'}${listening}${NEWS[news] ?? ''}`;
+  const shells = unseen.flatMap((tab) => tab.shells);
+  group.label.draw({
+    name: group.name,
+    count: members.length,
+    isCollapsed: group.collapsed,
+    news: ['bell', 'output'].find((kind) => unseen.some((tab) => tab.news === kind)) ?? '',
+    ports: shells.flatMap(({ ports }) => ports),
+    state: worstOf(shells.map((shell) => shell.state)),
+  });
+}
+
+/** A command has started or ended in it, or a build. */
+function renderState(shell) {
+  const tab = tabOf(shell);
+  if (!tab) return;
+  renderTab(tab);
+  if (tab.group) renderGroup(tab.group);
+  if (shell === front()) renderStatus();
 }
 
 function renderStatus() {
-  const { cwd = '', branch = null, ended, term } = active ?? {};
+  const { cwd = '', branch = null, ended, term, command, last, view } = front() ?? {};
   refs.folder.textContent = cwd.replace(/^\/Users\/[^/]+/, '~');
   refs.folder.title = cwd;
   refs.branch.textContent = branch ?? '';
   refs.branch.hidden = !branch;
+  const isWorthIt = !command && last && !last.wasFullScreen && (last.duration >= 1000 || last.code);
+  refs.result.textContent = isWorthIt ? describeEnd(last) : '';
+  refs.result.title = isWorthIt ? `${last.text}: ${describeEnd(last)}` : '';
+  refs.result.classList.toggle('is-bad', Boolean(isWorthIt && hasFailed(last)));
+  const hidden = view?.hidden ?? 0;
+  refs.hiddenButton.hidden = !hidden;
+  refs.hiddenButton.textContent = `${hidden} hidden`;
+  refs.splitButton.disabled = !term;
   if (!term) refs.size.textContent = '';
   else refs.size.textContent = ended ? 'ended' : `${term.cols}x${term.rows}`;
-  renderBelow(active);
+  renderBelow();
 }
 
 let below = 0; // Lines after the last one that can be seen
 
-function renderBelow(tab) {
-  if (tab !== active) return;
-  const { baseY = 0, viewportY = 0 } = tab?.term.buffer.active ?? {};
+function renderBelow() {
+  const { baseY = 0, viewportY = 0 } = front()?.shown.buffer.active ?? {};
   if (below === baseY - viewportY) return;
   below = baseY - viewportY;
   refs.below.hidden = !below;
@@ -1282,24 +1359,29 @@ function renderBelow(tab) {
 
 /* ------------------------------------------------------------- Shortcuts */
 
-function shortcutFor({ key, code, shiftKey }) {
-  // On many keyboards, + is only there with Shift, and = is on the same key.
-  if (key === '+' || key === '=') return () => zoomTo(zoomBy(zoomOf(), 1));
-  if (key === '-') return () => zoomTo(zoomBy(zoomOf(), -1));
-  if (key === '0') return () => zoomTo(NORMAL);
+function shortcutFor(event) {
+  const { key, code, shiftKey, altKey } = event;
+  if (altKey) {
+    const by = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[key];
+    return by && active?.shells.length > 1 ? () => stepShell(by) : null;
+  }
+  const steps = stepsOf(event);
+  if (steps) return () => zoomTo(zoomAfter('terminalZoom', zoomOf(), steps));
   if (shiftKey) {
     if (code === 'BracketLeft') return () => step(-1);
     if (code === 'BracketRight') return () => step(1);
     if (key.toLowerCase() === 'r') return active && (() => renameTab(active));
     if (key.toLowerCase() === 'g') return active && (() => startGroup(active));
     if (key.toLowerCase() === 't') return closed.length > 0 && reopenTab;
+    if (key.toLowerCase() === 'd') return () => split(true);
     return null;
   }
   if (key === 't') return () => openTab();
   // With no tab left, Cmd+W is the window's again.
-  if (key === 'w') return active && (() => closeTab(active));
-  if (key === 'k') return active && (() => clear(active));
-  if (key === 'r') return active && (() => rerun(active));
+  if (key === 'w') return active && (() => closeShell(front()));
+  if (key === 'd') return () => split(false);
+  if (key === 'k') return active && (() => clear(front()));
+  if (key === 'r') return active && (() => rerun(front()));
   if (key === 'f') return active && finder.open;
   const digit = /^Digit([1-9])$/.exec(code)?.[1];
   return digit ? () => tabs[digit - 1] && activate(tabs[digit - 1]) : null;
@@ -1307,7 +1389,7 @@ function shortcutFor({ key, code, shiftKey }) {
 
 // Copy and paste are left to macOS and xterm.js, and Ctrl+C to the shell.
 function onShortcut(event) {
-  if (!event.metaKey || event.ctrlKey || event.altKey) return;
+  if (!event.metaKey || event.ctrlKey) return;
   const action = shortcutFor(event);
   if (!action) return;
   event.preventDefault();
@@ -1321,13 +1403,8 @@ function step(by) {
   if (tabs.length) activate(tabs.at((tabs.indexOf(active) + by) % tabs.length));
 }
 
-function clear(tab) {
-  const { term } = tab;
-  // Full-screen programs draw their own screen and wouldn't notice.
-  if (term.buffer.active.type !== 'normal') return;
-  term.clear();
-  tab.savedPrompt = null;
-  screenChanged(tab);
+function clear(shell) {
+  if (shell.clear()) screenChanged(shell);
 }
 
 /* ----------------------------------------------------------------- Theme */
@@ -1359,7 +1436,7 @@ function glance(show) {
     const saved = persisted.auto_restore ? (persisted.last_session?.tabs.length ?? 0) : 0;
     if (!started && saved) show({ text: `${count(saved)} from last time` });
     else if (!tabs.length) show({ text: 'No tabs open' });
-    else show({ text: count(tabs.length), detail: tabs.flatMap((tab) => tab.ports).map((port) => `:${port}`).join(' ') });
+    else show({ text: count(tabs.length), detail: allShells().flatMap(({ ports }) => ports).map((port) => `:${port}`).join(' ') });
   };
   const tell = onGlance;
   if (!started) loadState().then(() => onGlance === tell && tell());
@@ -1385,4 +1462,6 @@ export const terminal = {
   unmount,
   render,
   glance,
+  isRunning,
+  focus: focusShell,
 };

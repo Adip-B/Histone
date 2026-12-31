@@ -3,6 +3,7 @@
 // that histones are known to hold on to, and they can run along the thread.
 
 import { readColor } from './colors.js';
+import { dotsPerPixel } from './zoom.js';
 
 /** "Widom 601", as long as the DNA around one histone core. */
 const SEQUENCE =
@@ -44,7 +45,7 @@ export function createLogo({ size, columns, colors = 'dna' }) {
   element.className = 'logo';
   element.ariaHidden = 'true';
   element.style.width = `${size}px`;
-  element.width = element.height = Math.round(size * devicePixelRatio);
+  element.width = element.height = Math.round(size * dotsPerPixel());
   const context = element.getContext('2d');
 
   const pixels = element.width;

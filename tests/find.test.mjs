@@ -34,22 +34,48 @@ test('finds text that goes on in the next row, and behind wide characters', asyn
 test('is quick enough to look with every key', async () => {
   const line = `${'some output of a server '.repeat(5)}\r\n`;
   const term = await show(line.repeat(2000), { cols: 120, rows: 40 });
-  const before = performance.now();
-  assert.equal(findAll(term, 'server').length, 5 * 2000);
-  assert.ok(performance.now() - before < 300);
+  // The best of three, as something else may keep the Mac busy.
+  const times = [1, 2, 3].map(() => {
+    const before = performance.now();
+    assert.equal(findAll(term, 'server').length, 5 * 2000);
+    return performance.now() - before;
+  });
+  assert.ok(Math.min(...times) < 300);
 });
+
+/** What a click with ⌘ on each link of these rows opens. */
+async function linksOf(term, rows, find = async () => []) {
+  const opened = [];
+  const provider = createLinkProvider(term, { hover() {}, find, open: (link) => opened.push(link) });
+  const found = [];
+  for (const row of rows) {
+    const links = await new Promise((resolve) => provider.provideLinks(row, resolve));
+    found.push(links ?? []);
+    links?.[0].activate({ metaKey: false });
+    links?.[0].activate({ metaKey: true });
+  }
+  return { found, opened };
+}
 
 test('a link that goes on in the next row is one link', async () => {
   const term = await show('at http://a.test/long.');
-  const opened = [];
-  const provider = createLinkProvider(term, { hover() {}, open: (url) => opened.push(url) });
-  for (const row of [1, 2, 3]) {
-    provider.provideLinks(row, ([{ text, range, activate }]) => {
-      assert.equal(text, 'http://a.test/long');
-      assert.deepEqual(range, { start: { x: 4, y: 1 }, end: { x: 1, y: 3 } });
-      activate({ metaKey: false });
-      activate({ metaKey: true });
-    });
+  const { found, opened } = await linksOf(term, [1, 2, 3]);
+  for (const [{ text, range }] of found) {
+    assert.equal(text, 'http://a.test/long');
+    assert.deepEqual(range, { start: { x: 4, y: 1 }, end: { x: 1, y: 3 } });
   }
-  assert.deepEqual(opened, Array(3).fill('http://a.test/long'));
+  assert.deepEqual(opened.map(({ url }) => url), Array(3).fill('http://a.test/long'));
+});
+
+test('files are links if they are there', async () => {
+  const term = await show('a/b.js:4:2 and c/gone.js\r\nhttp://a.test/x/y.js', { cols: 60 });
+  const asked = [];
+  const { found, opened } = await linksOf(term, [1, 2], async (names) => {
+    asked.push(names);
+    return names.map((name) => (name === 'a/b.js' ? '/Users/you/a/b.js' : null));
+  });
+  assert.deepEqual(asked, [['a/b.js', 'c/gone.js']]);
+  assert.deepEqual(found.map((links) => links.map(({ text }) => text)), [['~/a/b.js:4'], ['http://a.test/x/y.js']]);
+  const [{ path, line, column }] = opened;
+  assert.deepEqual([path, line, column], ['/Users/you/a/b.js', 4, 2]);
 });

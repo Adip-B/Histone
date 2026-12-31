@@ -1,17 +1,24 @@
 // The bar that finds text in the terminal in front. It starts with the latest place and
-// goes up from there, because what one looks for has usually just scrolled away.
+// goes up from there, because what one looks for has usually just scrolled away. Beside
+// it are the two filters for the logs of servers, see filters.js.
 
 import { ICONS } from '../shared/icons.js';
 import { lineAt } from './lines.js';
 
 /** Rows at the top that the bar may cover. */
 const COVERED = 2;
+/** While something keeps printing, requests and places are counted this often. */
+const REFRESH_MS = 400;
 
 const TEMPLATE = `
   <input class="find-field" type="text" aria-label="Find" placeholder="Find" spellcheck="false" autocomplete="off" />
   <span class="find-count" role="status"></span>
   <button class="terminal-button" type="button" aria-label="Previous" title="Previous (↩)">${ICONS.up}</button>
   <button class="terminal-button" type="button" aria-label="Next" title="Next (⇧↩)">${ICONS.down}</button>
+  <span class="find-toggles">
+    <button type="button" data-setting="hideNotModified" data-counted="notModified" title="Hide requests answered with 304, Not Modified">hide 304<span class="count"></span></button>
+    <button type="button" data-setting="markErrors" data-counted="errors" title="Highlight requests that failed, answered with 4xx or 5xx">mark 4xx/5xx<span class="count"></span></button>
+  </span>
   <button class="terminal-button" type="button" aria-label="Close" title="Close (esc)">${ICONS.close}</button>
 `;
 
@@ -37,19 +44,30 @@ export function findAll(term, wanted) {
   return places;
 }
 
-/** `getTerm` gives the terminal to look in, `onClose` is told when the bar has gone. */
-export function createFinder(container, { getTerm, onClose }) {
+/**
+ *   getShell  () => the shell to look in
+ *   onToggle  (setting, isOn) => void, for the buttons about the logs of servers
+ *   onClose   told when the bar has gone
+ */
+export function createFinder({ getShell, onToggle, onClose }) {
   const bar = document.createElement('div');
   bar.className = 'find';
   bar.hidden = true;
   bar.role = 'search';
   bar.innerHTML = TEMPLATE;
-  container.append(bar);
-  const [field, count, up, down, close] = bar.children;
+  const [field, count, up, down, , close] = bar.children;
+  const toggles = [...bar.querySelectorAll('[data-setting]')];
   let place = null; // The one that is shown
+  let searched = null; // The terminal it is in
+
+  const getTerm = () => getShell()?.shown;
 
   function open() {
+    const shell = getShell();
+    if (!shell) return;
+    shell.element.append(bar);
     bar.hidden = false;
+    drawToggles();
     field.focus();
     field.select();
     look();
@@ -58,8 +76,52 @@ export function createFinder(container, { getTerm, onClose }) {
   function shut({ refocus = true } = {}) {
     if (bar.hidden) return;
     bar.hidden = true;
-    place = null;
+    bar.remove();
+    place = searched = null;
     if (refocus) onClose();
+  }
+
+  let timer = null;
+
+  /** There is more text, or the settings have changed. */
+  function refresh() {
+    if (bar.hidden) return;
+    timer ??= setTimeout(() => {
+      timer = null;
+      drawToggles();
+      recount();
+    }, REFRESH_MS);
+  }
+
+  function drawToggles() {
+    const shell = getShell();
+    if (bar.hidden || !shell) return;
+    const { counts } = shell;
+    for (const button of toggles) {
+      const { setting, counted } = button.dataset;
+      const isOn = document.documentElement.dataset[setting] === 'true';
+      button.ariaPressed = String(isOn);
+      button.querySelector('.count').textContent = counts[counted] || '';
+    }
+  }
+
+  for (const button of toggles) {
+    button.addEventListener('click', () => {
+      const { setting } = button.dataset;
+      onToggle(setting, document.documentElement.dataset[setting] !== 'true');
+      drawToggles();
+    });
+  }
+
+  /** The same for the places. The one that is shown stays, however many come after it. */
+  function recount() {
+    const shell = getShell();
+    if (bar.hidden || !field.value || !shell?.isDrawn) return;
+    const places = findAll(shell.shown, field.value);
+    // With other lines left out, the text is in another terminal.
+    if (shell.shown !== searched || (!place && places.length)) return look();
+    const index = places.findIndex(({ row, column }) => row === place?.row && column === place.column);
+    if (index >= 0) count.textContent = `${index + 1} of ${places.length}`;
   }
 
   /** From the end of the text, for something new. */
@@ -72,6 +134,7 @@ export function createFinder(container, { getTerm, onClose }) {
   function step(by) {
     const term = getTerm();
     if (!term) return;
+    searched = term;
     // Again each time, as there may be more text by now.
     const places = findAll(term, field.value);
     const isEmpty = !field.value;
@@ -103,6 +166,10 @@ export function createFinder(container, { getTerm, onClose }) {
     }
   }
 
+  // The buttons leave the keyboard to the field.
+  bar.addEventListener('mousedown', (event) => {
+    if (event.target !== field) event.preventDefault();
+  });
   field.addEventListener('input', look);
   up.addEventListener('click', () => step(-1));
   down.addEventListener('click', () => step(1));
@@ -114,5 +181,5 @@ export function createFinder(container, { getTerm, onClose }) {
     event.preventDefault();
   });
 
-  return { open, close: shut };
+  return { open, close: shut, refresh };
 }

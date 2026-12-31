@@ -54,19 +54,21 @@ Buttons reach the app that played last, and Music and Spotify at any time. The f
 
 | Keys | Action |
 | --- | --- |
-| ⌘T, ⌘W | New tab, close tab |
+| ⌘T, ⌘W | New tab, close the shell or tab |
 | ⌘1 to ⌘9, ⇧⌘[ and ⇧⌘] | Switch tabs |
 | ⌘R | Run the last command of the tab again |
-| ⌘F | Find; ↩ goes up to earlier places, ⇧↩ down |
+| ⌘D, ⇧⌘D | Split: another shell beside this one, or below it |
+| ⌥⌘ and an arrow key | Go to the next shell of a split |
+| ⌘F | Find, and filter the logs of servers; ↩ goes up to earlier places, ⇧↩ down |
 | ⌘K | Clear |
 | ⇧⌘T | Open the tab again that was closed last |
 | ⌘+, ⌘- and ⌘0 | Larger, smaller and normal text |
-| ⌘-click a web address | Open it in the browser |
+| ⌘-click a web address or a file | Open it in the browser, or in your editor at that line |
 | ⇧⌘R, or double-click a tab | Rename it; an empty name gives the title back to the shell |
 | ⇧⌘G | Put the tab in a new group |
 | Right-click a tab or a group | Everything else you can do with it |
 
-⌘R replaces what is on the line, and does nothing while something runs. It takes the last command from the history of the tab, so it also starts a server again after Histone was restarted. Right-click a group to do that in all of its tabs; Histone shows the commands first.
+⌘R replaces what is on the line, and does nothing while something runs. It takes the last command from the history of the shell, so it also starts a server again after Histone was restarted. A command such as `cd web && npm run dev` is repeated without its `cd` if the shell is in that folder already. Right-click a group to do that in all of its tabs; Histone shows the commands first.
 
 A tab that is opened again has its name, folder, commands and what was on its screen, but a new shell. The last ten are kept until Histone quits.
 
@@ -74,9 +76,50 @@ Each tab keeps its last 2,000 lines. The first shell starts when the Terminal is
 
 A group has a name, and its tabs sit side by side. Click the name to collapse the group; the tab in front stays visible. Closing a group asks first if something still runs in it.
 
-A tab shows the TCP port of a server that runs in it, such as `:3000`. A collapsed group shows the ports of the tabs it hides.
+A tab holds up to four shells, all in columns or all in rows. Drag the lines between them. The one with the colored edge gets what you type.
 
 Closing the window only hides Histone, so shells keep running. Quitting ends them. Before it quits, Histone saves what is on the screens of the tabs. If something still runs in one, it asks first, but not when you log out or turn off the Mac. macOS puts the question whether to quit to the app's delegate, which Tauri leaves unanswered, so `src-tauri/src/quit.rs` adds the answer.
+
+### Servers
+
+A tab shows the TCP port of a server that runs in it, such as `:3000`, and a dot: green while it listens, amber while it starts or builds, red after it crashed or a build failed. A collapsed group shows the ports of the tabs it hides, and the worst of their dots. Whether a server builds is read from what it prints, so an unusual one may go without amber.
+
+Point at a tab for three buttons: open its address in the browser, restart its command, and stop it. Stopping asks first. Histone sends ⌃C, then asks the program to end, and after a few seconds forces it to.
+
+⌘F has two switches for logs. One hides requests answered with 304, the other marks those answered with 4xx or 5xx. Nothing is deleted: with the switch off, the hidden lines are back. The status line shows how many are hidden.
+
+### Commands
+
+The shell tells Histone when a command starts and ends (OSC 133). A command that took at least a second gets its time at the right end of its line, a failed one its exit code. If one takes more than ten seconds and ends while Histone isn't in front, macOS shows a notification. The first time, macOS asks whether Histone may do that. This works in zsh.
+
+⌘-click opens places such as `src/main.js:42:7` in VS Code, Cursor, Windsurf, VSCodium, Zed, Sublime Text, Xcode or TextEdit, whichever is found first or chosen in Settings. Only files that exist are underlined. Histone never runs them.
+
+### Projects
+
+A `.histone.json` in the folder of a project starts all of its servers with one click, under Workspaces. Open their tabs, put them in a group and choose Write .histone.json, or write it yourself:
+
+```json
+{
+  "name": "Shop",
+  "tabs": [
+    { "name": "web", "folder": "web", "command": "npm run dev" },
+    { "name": "api", "folder": "api", "command": "node server.js",
+      "split": [{ "folder": "api", "command": "npm test -- --watch" }] }
+  ]
+}
+```
+
+Folders are seen from the file. Histone looks for the file in the folders of the open tabs and those above them, and remembers the ones you started. Such a file can come with code from anywhere, so nothing in it runs before you have agreed to its commands, and Histone asks again when the file has changed. Tabs that are open already are used again.
+
+### Visor
+
+⌥` slides Histone down from the top of the screen, from any app, and up again. It shows the Terminal, and goes away when you click in another app. Settings has another shortcut, or none. It needs no special permission.
+
+### Drawing
+
+The graphics chip draws the text, but only of the shells you can see. In a test with a lot of output, that took about 60 % less work. If it isn't available, or switched off in Settings, the web view draws it as before.
+
+Rust keeps the latest 256 KB that each shell printed. If the page has to start over, the shells go on, and every tab comes back with its contents.
 
 ### Ports
 
@@ -110,15 +153,15 @@ If `terminal_state.json` can't be read, it is moved to `terminal_state.damaged.j
 
 ## System
 
-Processor, memory, storage, battery and the eight busiest programs, by memory or processor use. ✕ ends a program as in Ports, after making sure, and forces it to with ⌥ held.
+Processor, memory, storage, battery and the busiest programs, by memory or processor use: eight of them, or as many as fit in a taller window. A large window also shows the graphics chip and the network. ✕ ends a program as in Ports, after making sure, and forces it to with ⌥ held.
 
-It is updated every two seconds while it is visible, and not at all otherwise. Storage and battery change slowly, so they are read every ten seconds. The list stays in place while the pointer is over it.
+It is updated every two seconds while it is visible, and not at all otherwise. Storage and battery change slowly, so they are read every ten seconds, and the graphics chip and the network only while there is room for them. The list stays in place while the pointer is over it.
 
-`sysinfo` can't read the programs of other users, so those come from `ps`.
+`sysinfo` can't read the programs of other users, so those come from `ps`. The use of the graphics chip comes from its driver, which needs no administrator rights. The network counts Wi-Fi and cables, but not what stays on this Mac or what a VPN sends through them a second time. Its graph is compared with the busiest moment of the last minute.
 
 ## Network Probe
 
-Shows whether the network inspects, filters or blocks connections, and which product does it. Nothing runs until you click; a full run takes a few seconds. It contacts example.com, github.com, gitlab.com, captive.apple.com, 1.1.1.1, 8.8.8.8 and test pages of Fortinet, Sophos and Cisco, which a network administrator may see.
+Shows whether the network inspects, filters or blocks connections, and which product does it. Nothing runs until you click; a full run takes a few seconds. The results stay until the next run, or until you press Clear. It contacts example.com, github.com, gitlab.com, captive.apple.com, 1.1.1.1, 8.8.8.8 and test pages of Fortinet, Sophos and Cisco, which a network administrator may see.
 
 | Guard | Certificate issued by | Block page, header or redirect | DNS or proxy |
 | --- | --- | --- | --- |
@@ -140,14 +183,17 @@ The tests connect directly, even if macOS is set to use a proxy.
 
 At the bottom of the sidebar, or ⌘, from anywhere. Every change applies and is saved at once, in `~/Library/Application Support/com.local.histone/settings.json`. Unknown values in that file are replaced by the defaults, and a damaged file is moved to `settings.damaged.json`.
 
-- **Appearance:** theme, accent, density, a sidebar with icons only, the Terminal's tabs down the side instead of across the top, the size of its text, album art as ASCII and album art in the accent's color. The small covers of other apps are tinted, but stay pictures.
-- **Sidebar & Modules:** what opens at launch, and the order and visibility of modules. Drag them or use the arrows. The last visible module can't be hidden.
+- **Appearance:** theme, accent or a color of your own, font, size, density, album art as ASCII and album art in the accent's color. The small covers of other apps are tinted, but stay pictures. The fonts are those on this Mac whose letters are all equally wide. ⌘+, ⌘- and ⌘0 change the size too, except in the Terminal, where they change its text.
+- **Home:** your name, for a greeting, and whether the animation is the one shown last, another one each time, or a still picture, which needs no power.
+- **Terminal:** tabs down the side instead of across the top, the size of the text, the cursor, the two filters for logs, notifications, the editor for files, and drawing with the graphics chip.
+- **Visor:** its shortcut.
+- **Sidebar & Modules:** what opens at launch, a sidebar with icons only, and the order and visibility of modules. Drag them or use the arrows. The last visible module can't be hidden.
 
-The window opens where it was, and as large as it was. macOS keeps that in the app's preferences.
+The window can be as small as 480 by 360, where the sidebar shows only its icons. In a large one, pages use the room: more columns, more programs in System, lyrics beside the player. It opens where it was, and as large as it was. macOS keeps that in the app's preferences.
 
 ## Look
 
-`src/styles/tokens.css` has every color. Backgrounds, lines, text and the terminal are all made from `--hue`, so an accent only names its hue and the whole app follows. Monochrome takes the hue away. Red, green and the terminal's own colors stay as they are. A test checks that text is readable with every accent in both themes.
+`src/styles/tokens.css` has every color. Backgrounds, lines, text and the terminal are all made from `--hue`, so an accent only names its hue and the whole app follows. Monochrome takes the hue away, and a color of your own is a hue from the slider in Settings. Red, green and the terminal's own colors stay as they are. A test checks that text is readable with every accent in both themes.
 
 The icons are in `src/modules/shared/icons.js`, drawn on a grid of 16 by 16 with straight strokes and square dots. The app icon is DNA wrapped around a histone, written in A, C, G and T: `src-tauri/icons/icon.svg`. Small sizes have simpler drawings of their own, `icon-64.svg`, `icon-32.svg` and `icon-16.svg`. Inside the app, `shared/logo.js` draws the same shape in the colors of the accent.
 
@@ -160,7 +206,7 @@ The icons are in `src/modules/shared/icons.js`, drawn on a grid of 16 by 16 with
 
 Two things keep memory low. Tauri sends every event as a script, and WebKit holds on to recent ones, so send large data as the answer to a command instead, as `get_artwork` and `terminal_read` do. And stop timers in `unmount` and while `document.hidden` is true.
 
-Three things keep the processor idle. Starting a program such as `ps` or `media-control` costs more than anything else here, so ask only for what can be seen, as `now_playing_watch` does. Write to the page only what has changed. And give whatever moves all the time `contain: strict` and a layer of its own, as the slider has, or WebKit paints the whole page with it.
+Four things keep the processor idle. Starting a program such as `ps` or `media-control` costs more than anything else here, so ask only for what can be seen, as `now_playing_watch` does. Write to the page only what has changed. And give whatever moves all the time `contain: strict` and a layer of its own, as the slider has, or WebKit paints the whole page with it. The animation on Home has the same number of characters in every large window; they grow instead.
 
 To replace `media-control`, write another `MediaBridge` in `now_playing.rs`. The interface doesn't change.
 

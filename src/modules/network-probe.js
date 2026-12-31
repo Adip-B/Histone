@@ -15,6 +15,7 @@ const TEMPLATE = `
     <div class="probe-top">
       <div class="probe-pills" data-ref="pills"></div>
       <span class="probe-time" data-ref="time"></span>
+      <button class="text-button probe-clear" data-ref="clear" type="button" title="Forget these results" hidden>Clear</button>
       <button class="text-button is-strong probe-run" data-ref="run" type="button"></button>
     </div>
     <div class="bead" data-ref="bead" hidden></div>
@@ -33,7 +34,8 @@ const TEMPLATE = `
 let report = null;
 let failure = null;
 let isRunning = false;
-const custom = { target: '', port: '', result: null, error: null, isRunning: false };
+const NOTHING_TESTED = { target: '', port: '', result: null, error: null, isRunning: false };
+const custom = { ...NOTHING_TESTED };
 
 let refs = null; // Only while on the stage
 let onGlance = null; // Only while Home is
@@ -55,6 +57,7 @@ function mount(container) {
     custom.port = refs.port.value;
   });
   refs.run.addEventListener('click', runAll);
+  refs.clear.addEventListener('click', clear);
   refs.form.addEventListener('submit', (event) => {
     event.preventDefault();
     runCustom();
@@ -107,6 +110,18 @@ async function runCustom() {
   renderCustom();
 }
 
+/** Back to how the page was before the first test. */
+function clear() {
+  report = null;
+  failure = null;
+  Object.assign(custom, NOTHING_TESTED);
+  refs.target.value = refs.port.value = '';
+  render();
+  // The button that was pressed is gone.
+  refs.run.focus();
+  onGlance?.();
+}
+
 /** Names with other letters have a second form, which DNS uses. */
 function toAscii(text) {
   if (/^[\x00-\x7f]*$/.test(text)) return text;
@@ -146,6 +161,13 @@ function renderRunning() {
   refs.bead.hidden = !isRunning;
   refs.run.textContent = isRunning ? 'Testing…' : 'Run All Tests';
   refs.time.textContent = failure ?? (report ? `Last run ${clock(report.finishedAt)}` : '');
+  renderClear();
+}
+
+/** Only there while there is something to clear, and nothing on its way. */
+function renderClear() {
+  refs.clear.hidden = !(report || failure || custom.result || custom.error);
+  refs.clear.disabled = isRunning || custom.isRunning;
 }
 
 function renderSummary() {
@@ -377,6 +399,7 @@ function renderCustom() {
   if (!refs) return;
   refs.test.classList.toggle('is-running', custom.isRunning);
   refs.test.ariaDisabled = String(custom.isRunning);
+  renderClear();
   const { result, error } = custom;
   if (custom.isRunning) refs.custom.replaceChildren(h('div', { class: 'bead' }));
   else if (error) refs.custom.replaceChildren(h('p', { class: 'card probe-error' }, error));

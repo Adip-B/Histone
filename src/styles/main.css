@@ -206,6 +206,14 @@ select {
   justify-content: center;
 }
 
+/* Very low window: every module stays in sight. */
+@media (height < 340px) {
+  .sidebar .brand,
+  .sidebar nav h2 {
+    display: none;
+  }
+}
+
 /* ----------------------------------------------------------------- Stage */
 
 .stage {
@@ -237,9 +245,16 @@ select {
   min-height: 0;
   /* Titles sit on the top line of a card and need room above it. */
   padding: 12px calc(var(--space-5) - var(--scrollbar)) var(--space-4) var(--space-5);
-  overflow-y: auto;
+  overflow: hidden auto;
   /* Nothing moves aside when a page gets too long. */
   scrollbar-gutter: stable;
+}
+
+/* Narrow window: the text gets the room. */
+@media (width < 640px) {
+  .stage {
+    --space-5: 18px;
+  }
 }
 
 /* For a module that brings its own bar. */
@@ -700,8 +715,13 @@ select {
 }
 
 .home-bar h2 {
+  flex: none;
+  max-width: 70%;
+  overflow: hidden;
   font-size: var(--size-lead);
   font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: pre;
 }
 
 /* What the picture shows. A click goes on to the next one. */
@@ -730,7 +750,11 @@ select {
 /* Solid, so that the letters behind it don't get between its own. */
 .home-list {
   flex: none;
-  margin: 0 var(--space-5) var(--space-5);
+  align-self: center;
+  width: calc(100% - 2 * var(--space-5));
+  /* On a large screen, the ends of a line would be too far apart. */
+  max-width: 1100px;
+  margin-bottom: var(--space-5);
   padding: var(--space-2) 0;
   background: var(--ground);
 }
@@ -791,6 +815,17 @@ select {
 
 .home-detail {
   color: var(--text-3);
+}
+
+@container stage (width < 560px) {
+  .home-open {
+    grid-template-columns: 16px 13ch minmax(0, 1fr);
+    padding-inline: var(--space-3);
+  }
+
+  .home-detail {
+    display: none;
+  }
 }
 
 /* ----------------------------------------------------------- Now Playing */
@@ -1152,6 +1187,61 @@ button.lyrics-line:hover {
   }
 }
 
+@container stage (width < 420px) {
+  .player {
+    padding: var(--space-4);
+  }
+
+  .player-extras {
+    flex-wrap: wrap;
+  }
+
+  .player-controls {
+    gap: var(--space-1);
+  }
+}
+
+/* Large window: a larger picture, and the lyrics beside it. */
+@container stage (width >= 1040px) and (height >= 480px) {
+  .now-playing {
+    max-width: 1000px;
+  }
+
+  .player,
+  .player:has(~ section:not([hidden])) {
+    --art: clamp(240px, min(30cqw, 52cqh), 460px);
+  }
+
+  .now-playing:has(.lyrics:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    align-items: start;
+    max-width: 1400px;
+  }
+
+  .now-playing:has(.lyrics:not([hidden])) .player {
+    --art: clamp(180px, min(20cqw, 44cqh), 340px);
+    grid-column: 1;
+  }
+
+  .now-playing .others {
+    grid-column: 1;
+  }
+
+  .now-playing:has(.lyrics:not([hidden])) .lyrics {
+    grid-area: 1 / 2 / span 2;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    min-height: 60cqh;
+  }
+
+  .now-playing:has(.lyrics:not([hidden])) .lyrics-view {
+    flex: 1 1 0;
+    height: auto;
+  }
+}
+
 /* -------------------------------------------------------------- Terminal */
 
 .terminal-view {
@@ -1255,6 +1345,68 @@ button.lyrics-line:hover {
 
 .terminal-tab:has(.terminal-tab-port:not([hidden])) {
   min-width: 144px;
+}
+
+/* How its server or its build is doing. Round, as the mark for news is square. */
+.terminal-tab-dot {
+  flex: none;
+  align-self: center;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.terminal-tab-dot:not(.is-live, .is-busy, .is-failed) {
+  display: none;
+}
+
+.terminal-tab-dot.is-live {
+  background: var(--good);
+}
+
+.terminal-tab-dot.is-busy {
+  background: var(--term-yellow);
+}
+
+.terminal-tab-dot.is-failed {
+  background: var(--danger);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .terminal-tab-dot.is-busy {
+    animation: wait 1.2s steps(2, jump-none) infinite alternate;
+  }
+}
+
+@keyframes wait {
+  to {
+    opacity: 0.35;
+  }
+}
+
+/* What can be done with it, over the end of its label. */
+.terminal-tab-controls {
+  position: absolute;
+  inset: 0 26px 0 auto;
+  display: flex;
+  align-items: center;
+  padding-left: 14px;
+  background: linear-gradient(90deg, transparent, var(--behind) 14px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.terminal-tab {
+  --behind: var(--term-background);
+}
+
+.terminal-tab:is(:hover, :has(:focus-visible)) .terminal-tab-controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.terminal-tab:has(.terminal-rename) .terminal-tab-controls {
+  display: none;
 }
 
 /* A line runs over the name of a group and all of its tabs. */
@@ -1383,9 +1535,91 @@ button.lyrics-line:hover {
   overflow: hidden;
 }
 
-.terminal-pane {
+.terminal-split {
   position: absolute;
   inset: 0;
+  display: flex;
+}
+
+.terminal-split.is-stacked {
+  flex-direction: column;
+}
+
+.terminal-pane {
+  container: pane / inline-size;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Where typing goes, if there is a choice. */
+.is-split .terminal-pane.is-focused::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto;
+  height: 2px;
+  background: var(--accent);
+}
+
+.terminal-divider {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 1px;
+  background: var(--line);
+  cursor: col-resize;
+}
+
+.is-stacked .terminal-divider {
+  cursor: row-resize;
+}
+
+/* Easier to catch than it looks. */
+.terminal-divider::after {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.is-stacked .terminal-divider::after {
+  inset: -4px 0;
+}
+
+.terminal-divider:is(:hover, :active, :focus-visible) {
+  outline: 1px solid var(--accent);
+  background: var(--accent);
+}
+
+/* In front of the same terminal with all of its lines. */
+.terminal-log {
+  position: absolute;
+  inset: 0;
+  background: var(--term-background);
+}
+
+.terminal-pane.is-filtered > .xterm {
+  visibility: hidden;
+}
+
+/* A request that was answered with 4xx or 5xx. */
+.failed-request {
+  width: 100% !important;
+  margin-left: -5px;
+  border-left: 3px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  pointer-events: none;
+}
+
+/* How long a command took, and whether it failed. */
+.duration {
+  color: var(--text-3);
+  text-align: right;
+  pointer-events: none;
+}
+
+.duration.is-bad {
+  color: var(--danger);
 }
 
 /* Padding here, not on the pane, because the fit add-on subtracts only this. */
@@ -1404,41 +1638,82 @@ button.lyrics-line:hover {
   align-items: center;
   gap: 2px;
   max-width: calc(100% - 26px);
-  height: 32px;
+  min-height: 32px;
   padding: 0 4px 0 10px;
   border: 1px solid var(--line);
   background: var(--popover);
 }
 
-.find:has(.find-field:focus) {
-  border-color: var(--accent);
-}
-
-.find-field {
-  flex: 0 1 20ch;
-  min-width: 0;
-  height: 22px;
-  color: var(--text);
-  caret-color: var(--accent);
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.find-field:focus {
-  outline: 0;
-}
-
-.find-field::placeholder {
-  color: var(--text-3);
-}
-
-.find-count {
+/* The filters for the logs of servers. */
+.find-toggles {
   flex: none;
-  min-width: 10ch;
-  padding: 0 1ch;
+  display: flex;
+  gap: 2px;
+  margin-left: 4px;
+  padding-left: 6px;
+  background: var(--rule) 0 50% / 1px 16px no-repeat;
+}
+
+.find-toggles button {
+  display: flex;
+  gap: 1ch;
+  height: 22px;
+  padding: 0 6px;
   color: var(--text-2);
-  text-align: right;
   white-space: nowrap;
+}
+
+.find-toggles button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.find-toggles button[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--accent-subtle);
+}
+
+.find-toggles .count:empty {
+  display: none;
+}
+
+/* In two rows. */
+@container pane (width < 600px) {
+  .find {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: min(290px, calc(100% - 26px));
+    padding-block: 4px;
+  }
+
+  .find-field {
+    flex: 1 1 8ch;
+    min-width: 0;
+  }
+
+  .find-toggles {
+    order: 1;
+    flex: 1 0 100%;
+    margin-left: 0;
+    padding-left: 0;
+    background: none;
+  }
+}
+
+/* Beside other shells there may be room for little more than the text. */
+@container pane (width < 280px) {
+  .find {
+    right: 8px;
+    max-width: calc(100% - 16px);
+  }
+
+  .find-toggles {
+    flex-wrap: wrap;
+  }
+
+  .find-count {
+    min-width: 0;
+  }
 }
 
 /* xterm draws its own scroll bar, as wide as the others. It shows up when needed. */
@@ -1527,6 +1802,14 @@ button.lyrics-line:hover {
   /* Also where there is no key for it. */
   .terminal-tab-number {
     min-width: 1ch;
+  }
+
+  .terminal-tab:not(.is-active) {
+    --behind: color-mix(in srgb, var(--term-background) 90%, var(--accent));
+  }
+
+  .terminal-tab-controls {
+    right: 27px;
   }
 
   .terminal-tab:not(.is-active):hover {
@@ -1716,8 +1999,22 @@ button.lyrics-line:hover {
   display: none;
 }
 
+/* How the last command ended. */
+.terminal-result {
+  flex: none;
+  color: var(--text-3);
+}
+
+.terminal-result.is-bad {
+  color: var(--danger);
+}
+
 .terminal-gap {
   flex: 1;
+}
+
+.line-button:disabled {
+  opacity: 0.4;
 }
 
 .line-button {
@@ -1763,6 +2060,30 @@ button.lyrics-line:hover {
   .terminal-size {
     display: none;
   }
+}
+
+/* Only the icons of the two buttons. Their names are in the tooltips. */
+@container stage (width < 460px) {
+  .line-button:not(.terminal-below) {
+    font-size: 0;
+  }
+
+  .line-button .count {
+    font-size: var(--size-body);
+  }
+}
+
+/* The visor has all of the window for the terminal. Only the traffic lights stay. */
+:root[data-visor] .sidebar {
+  display: none;
+}
+
+:root[data-visor]:not([data-vertical-tabs]) .terminal-bar {
+  padding-left: 80px;
+}
+
+:root[data-visor][data-vertical-tabs] .terminal-heading {
+  padding-left: 80px;
 }
 
 /* ----------------------------------------------------------------- Ports */
@@ -1982,7 +2303,30 @@ button.lyrics-line:hover {
 }
 
 .metric {
+  display: flex;
+  flex-direction: column;
   padding: 14px var(--space-4) 10px;
+}
+
+.metric.is-extra {
+  display: none;
+}
+
+/* Large window: the GPU and the network too. system.js only asks for them if they show. */
+@container stage (width >= 860px) or (height >= 740px) {
+  .metric.is-extra {
+    display: flex;
+  }
+}
+
+@container stage (width >= 860px) {
+  .system {
+    max-width: 1200px;
+  }
+
+  .metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 .metric-top {
@@ -2029,7 +2373,8 @@ button.lyrics-line:hover {
   gap: 2ch;
   /* Cards keep their height when there is nothing to say. */
   min-height: 18px;
-  margin-top: 4px;
+  margin-top: auto;
+  padding-top: 4px;
   color: var(--text-2);
   line-height: 18px;
   white-space: pre;
@@ -2149,6 +2494,20 @@ button.lyrics-line:hover {
 
   .graph {
     display: none;
+  }
+}
+
+@container stage (width < 400px) {
+  .metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .processes th:nth-child(4) {
+    width: 11ch;
+  }
+
+  .processes th:nth-child(3) {
+    width: 9ch;
   }
 }
 
@@ -2438,28 +2797,79 @@ button.lyrics-line:hover {
     flex: 1;
   }
 
-  .probe-run[data-ref='run'] {
+  .probe-clear:not([hidden]),
+  .probe-clear[hidden] + .probe-run {
     margin-left: auto;
   }
 }
 
 @container stage (width < 520px) {
   .probe-grid,
-  .probe-ports {
+  .probe-ports,
+  .probe-results {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .probe-intro {
+    padding-block: var(--space-5);
+  }
+}
+
+@container stage (width < 400px) {
+  .probe-time {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+
+/* Large window: three in a row, the last of them with the ports as wide as two. */
+@container stage (width >= 1040px) {
+  .probe {
+    max-width: 1300px;
+  }
+
+  .probe-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .probe-grid > .is-wide:not(.probe-intro) {
+    grid-column: span 2;
+  }
+
+  .probe-results {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
 /* -------------------------------------------------------------- Settings */
 
-.settings {
+.settings,
+.settings-column {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+}
+
+.settings {
   width: 100%;
   max-width: 640px;
   height: max-content;
   margin: 0 auto;
+}
+
+/* Large window: the two columns beside each other. */
+@container stage (width >= 980px) {
+  .settings {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    column-gap: var(--space-4);
+    max-width: 1120px;
+  }
+
+  .settings-footer {
+    grid-column: 1 / -1;
+  }
 }
 
 .settings-card {
@@ -2471,6 +2881,46 @@ button.lyrics-line:hover {
   align-items: center;
   gap: 2ch;
   min-height: calc(var(--row) + 10px);
+}
+
+/* Narrow window: what doesn't fit beside its name goes below it. */
+@container stage (width < 460px) {
+  .settings-row:has(.segments:not(.stepper), .swatches, .hue) {
+    flex-wrap: wrap;
+    padding-block: var(--space-2);
+  }
+
+  .settings-row > :is(.segments:not(.stepper), .swatches, .hue) {
+    flex: 1 0 100%;
+  }
+
+  .settings-row:has(.segments:not(.stepper), .swatches, .hue) > :first-child {
+    flex-basis: 100%;
+  }
+}
+
+.settings-about {
+  color: var(--text-3);
+}
+
+.settings-about.is-bad {
+  color: var(--danger);
+}
+
+.settings-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.settings-keys {
+  min-width: 9ch;
+}
+
+.settings-keys[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .settings-row + .settings-row {
@@ -2490,6 +2940,51 @@ button.lyrics-line:hover {
   width: 16px;
   height: 16px;
   background: var(--swatch);
+}
+
+/* Any color, until it is the one. */
+.swatch[data-value='custom'][aria-pressed='false'] {
+  background: conic-gradient(
+    oklch(0.7 0.14 0),
+    oklch(0.7 0.14 72),
+    oklch(0.7 0.14 144),
+    oklch(0.7 0.14 216),
+    oklch(0.7 0.14 288),
+    oklch(0.7 0.14 360)
+  );
+}
+
+.hue {
+  flex: none;
+  width: 24ch;
+  height: 20px;
+  background: linear-gradient(
+      90deg,
+      oklch(0.68 0.13 0),
+      oklch(0.68 0.13 60),
+      oklch(0.68 0.13 120),
+      oklch(0.68 0.13 180),
+      oklch(0.68 0.13 240),
+      oklch(0.68 0.13 300),
+      oklch(0.68 0.13 359)
+    )
+    50% / 100% 6px no-repeat;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.hue::-webkit-slider-thumb {
+  width: 8px;
+  height: 18px;
+  border: 1px solid var(--ground);
+  background: var(--accent);
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.settings-name {
+  width: 24ch;
+  text-align: right;
 }
 
 .swatch[aria-pressed='true'] {
@@ -2637,6 +3132,8 @@ button.lyrics-line:hover {
   overflow-wrap: anywhere;
   white-space: pre-line;
   color: var(--text-2);
+  max-height: 50vh;
+  overflow-y: auto;
 }
 
 .confirm .is-danger {
@@ -2724,9 +3221,10 @@ button.lyrics-line:hover {
   display: flex;
   flex-direction: column;
   width: min(480px, calc(100% - 2 * var(--space-2)));
-  max-height: min(400px, calc(100% - 96px));
+  max-height: min(480px, calc(100% - 96px));
   padding: var(--space-3);
   border: 1px solid var(--line);
+  overflow-y: auto;
   background: var(--popover);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.22);
 }
@@ -2737,9 +3235,9 @@ button.lyrics-line:hover {
   background: none;
 }
 
-.popover-list {
-  min-height: 0;
-  overflow-y: auto;
+/* Longer lists scroll with the whole panel, so that nothing gets squeezed. */
+.popover > * {
+  flex: none;
 }
 
 .popover-row {
@@ -2795,6 +3293,15 @@ button.lyrics-line:hover {
 
 .popover-error {
   color: var(--danger);
+}
+
+.popover .popover-second {
+  margin-top: var(--space-3);
+}
+
+.popover-write {
+  align-self: flex-start;
+  margin-block: var(--space-2) var(--space-1);
 }
 
 .popover-rule {

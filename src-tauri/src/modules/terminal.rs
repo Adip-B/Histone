@@ -4,6 +4,9 @@
 //! on to the page, and one writes what the user types. None of them holds the
 //! session list while it waits, so a stuck program can't block the others.
 //!
+//! Shells belong to the app and not to the page: if the page starts over, they go on,
+//! and it takes them up again with `terminal_attach`.
+//!
 //! Events only say that there is output; the page then collects it with
 //! `terminal_read`. Tauri sends events as scripts, and WebKit holds on to recent
 //! ones, so output inside them would take up memory long after it was drawn.
@@ -21,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,14 +35,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::ports::{output_of, split_word};
 use super::storage::{self, describe};
+use output::Output;
+
+mod output;
 
 const DATA_EVENT: &str = "terminal:data";
 const EXIT_EVENT: &str = "terminal:exit";
 
-/// Output that may wait for the page, which collects more after drawing what it
-/// has. When a program prints faster than that, the program waits, as in any
-/// terminal, and Ctrl+C still takes effect at once.
-const UNREAD_BYTES: usize = 64 * 1024;
 /// Output is gathered for this long, or up to this size, and then announced with
 /// one event. After a pause, that happens at once, so that typing doesn't lag.
 const BATCH_TIME: Duration = Duration::from_millis(12);
@@ -58,6 +60,10 @@ const SHELL_FOLDER: &str = "shell";
 const ZSHENV: &str = include_str!("terminal.zshenv");
 /// Characters of a command that a question shows.
 const RUNNING_LIMIT: usize = 60;
+
+extern "C" {
+    fn killpg(group: i32, signal: i32) -> i32;
+}
 
 /// What both events carry.
 #[derive(Clone, Serialize)]
@@ -82,58 +88,7 @@ pub struct TerminalSession {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     input: Sender<Vec<u8>>,
-    unread: Arc<Unread>,
-}
-
-/// Output on its way to the page.
-struct Unread {
-    /// `None` once the tab is closed.
-    bytes: Mutex<Option<Vec<u8>>>,
-    changed: Condvar,
-}
-
-impl Unread {
-    fn new() -> Self {
-        Self {
-            bytes: Mutex::new(Some(Vec::new())),
-            changed: Condvar::new(),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Option<Vec<u8>>> {
-        self.bytes.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Waits until at most `limit` bytes are left, or the tab is closed.
-    fn wait_for(&self, limit: usize) -> MutexGuard<'_, Option<Vec<u8>>> {
-        let is_over =
-            |bytes: &mut Option<Vec<u8>>| bytes.as_ref().is_some_and(|bytes| bytes.len() > limit);
-        self.changed
-            .wait_while(self.lock(), is_over)
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Adds output once there is room. False if the tab is closed.
-    fn add(&self, output: &[u8]) -> bool {
-        match &mut *self.wait_for(UNREAD_BYTES) {
-            Some(bytes) => {
-                bytes.extend(output);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn take(&self) -> Vec<u8> {
-        let taken = self.lock().as_mut().map(std::mem::take);
-        self.changed.notify_all();
-        taken.unwrap_or_default()
-    }
-
-    fn close(&self) {
-        *self.lock() = None;
-        self.changed.notify_all();
-    }
+    output: Arc<Output>,
 }
 
 impl TerminalSession {
@@ -144,14 +99,14 @@ impl TerminalSession {
             master,
             mut child,
             input,
-            unread,
+            output,
             ..
         } = self;
         // Lets go of the terminal first, which also releases the threads. A
         // process can't finish exiting while its last output waits for a
         // reader, so `wait` might never return otherwise.
         drop((master, input));
-        unread.close();
+        output.close();
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -176,6 +131,17 @@ impl TerminalSession {
         self.master
             .process_group_leader()
             .and_then(|pid| u32::try_from(pid).ok())
+    }
+
+    /// Reaches the program in the foreground with everything it started, but never
+    /// the shell. False if there is none.
+    fn signal(&self, signal: i32) -> bool {
+        let group = self.foreground().filter(|group| Some(*group) != self.pid);
+        let Some(group) = group.and_then(|group| i32::try_from(group).ok()) else {
+            return false;
+        };
+        // SAFETY: Two numbers. The group is one of this terminal and above 1.
+        group > 1 && unsafe { killpg(group, signal) } == 0
     }
 }
 
@@ -215,8 +181,14 @@ impl Terminals {
         find_running(&output_of("/bin/ps", &columns).unwrap_or_default(), &shells)
     }
 
-    /// Ends every shell. Called when the app quits and when the page reloads,
-    /// which loses the screens the shells were drawn on.
+    /// The page starts over. Its shells wait for the new one.
+    pub fn detach(&self) {
+        for session in self.lock().values() {
+            session.output.detach();
+        }
+    }
+
+    /// Ends every shell. Called when the app quits.
     pub fn shutdown(&self) {
         let sessions: Vec<_> = self.lock().drain().map(|(_, session)| session).collect();
         // All at once first, so slow shells don't add up.
@@ -450,17 +422,17 @@ fn read_output(mut reader: Box<dyn Read + Send>, output: SyncSender<Vec<u8>>) {
 }
 
 /// Hands output to the page until the shell exits or its tab is closed.
-fn pass_on(app: &AppHandle, id: u32, output: Receiver<Vec<u8>>, unread: &Unread) {
+fn pass_on(app: &AppHandle, id: u32, printed: Receiver<Vec<u8>>, output: &Output) {
     let mut next = Instant::now();
-    while let Ok(mut batch) = output.recv() {
-        collect(&mut batch, &output, next);
-        if !unread.add(&batch) {
+    while let Ok(mut batch) = printed.recv() {
+        collect(&mut batch, &printed, next);
+        if !output.add(&batch) {
             break;
         }
         let _ = app.emit(DATA_EVENT, Signal { id });
         next = Instant::now() + BATCH_TIME;
     }
-    drop(unread.wait_for(0));
+    output.finish();
 
     // Already gone if the tab was closed.
     if let Some(session) = app.state::<Terminals>().take(id) {
@@ -506,8 +478,27 @@ pub struct SavedTab {
     pub history: Vec<String>,
     /// The file with what was on its screen. Empty if there was nothing.
     pub screen: String,
+    /// The shell that runs in it, for a page that starts over. Numbers begin again
+    /// with every launch, so it says nothing after that.
+    pub session: Option<u32>,
     /// Its place in the arrangement's `groups`, if it belongs to one.
     pub group: Option<usize>,
+    /// The other shells, if the tab is split.
+    pub split: Vec<SavedPane>,
+    /// One below the other instead of side by side.
+    pub stacked: bool,
+    /// How much of the tab each shell gets, the first one included.
+    pub shares: Vec<f64>,
+}
+
+/// Like the fields of [`SavedTab`] with the same names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedPane {
+    pub cwd: String,
+    pub history: Vec<String>,
+    pub screen: String,
+    pub session: Option<u32>,
 }
 
 /// Tabs that belong together, in the order of the tab bar.
@@ -557,8 +548,11 @@ impl SavedArrangement {
         groups: Vec<SavedGroup>,
     ) -> Self {
         for tab in &mut tabs {
-            let excess = tab.history.len().saturating_sub(HISTORY_LIMIT);
-            tab.history.drain(..excess);
+            let others = tab.split.iter_mut().map(|pane| &mut pane.history);
+            for history in others.chain([&mut tab.history]) {
+                let excess = history.len().saturating_sub(HISTORY_LIMIT);
+                history.drain(..excess);
+            }
         }
         Self {
             id,
@@ -627,7 +621,11 @@ fn forget_screens(folder: &Path, state: &TerminalPersistedState) {
         .iter()
         .chain(&state.last_session)
         .flat_map(|arrangement| &arrangement.tabs)
-        .map(|tab| OsStr::new(&tab.screen))
+        .flat_map(|tab| {
+            let others = tab.split.iter().map(|pane| &pane.screen);
+            others.chain([&tab.screen])
+        })
+        .map(OsStr::new)
         .collect();
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
         if !saved.contains(&file.file_name().as_os_str()) {
@@ -681,9 +679,9 @@ pub fn terminal_spawn(
     let child = pty.slave.spawn_command(command).map_err(describe)?;
 
     let (input, typed) = mpsc::channel();
-    let (output, printed) = mpsc::sync_channel(QUEUED_READS);
-    let unread = Arc::new(Unread::new());
-    let _ = output.send(format!("\x1b]0;{}\x07", name.to_string_lossy()).into_bytes());
+    let (print, printed) = mpsc::sync_channel(QUEUED_READS);
+    let output = Arc::new(Output::new());
+    let _ = print.send(format!("\x1b]0;{}\x07", name.to_string_lossy()).into_bytes());
 
     terminals.lock().insert(
         id,
@@ -692,13 +690,46 @@ pub fn terminal_spawn(
             master: pty.master,
             child,
             input,
-            unread: unread.clone(),
+            output: output.clone(),
         },
     );
-    thread::spawn(move || read_output(reader, output));
+    thread::spawn(move || read_output(reader, print));
     thread::spawn(move || write_input(writer, typed));
-    thread::spawn(move || pass_on(&app, id, printed, &unread));
+    thread::spawn(move || pass_on(&app, id, printed, &output));
     Ok(id)
+}
+
+/// The shells that run, for a page that starts over. The oldest one comes first.
+#[tauri::command]
+pub fn terminal_sessions(terminals: State<'_, Terminals>) -> Vec<u32> {
+    let mut ids: Vec<_> = terminals.lock().keys().copied().collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// Takes up a shell again. Gives back what draws its screen.
+#[tauri::command]
+pub fn terminal_attach(terminals: State<'_, Terminals>, id: u32) -> Result<Response, String> {
+    with(&terminals, id, |session| {
+        Ok(Response::new(session.output.attach()))
+    })
+}
+
+/// Tells the program in front to end: "interrupt" like Ctrl+C, "end", or "force".
+/// False if nothing but the shell runs.
+#[tauri::command]
+pub fn terminal_signal(
+    terminals: State<'_, Terminals>,
+    id: u32,
+    signal: String,
+) -> Result<bool, String> {
+    let number = match signal.as_str() {
+        "interrupt" => 2,
+        "end" => 15,
+        "force" => 9,
+        _ => return Err(format!("{signal:?} is not a signal")),
+    };
+    with(&terminals, id, |session| Ok(session.signal(number)))
 }
 
 #[tauri::command]
@@ -728,7 +759,7 @@ pub fn terminal_resize(
 #[tauri::command]
 pub fn terminal_read(terminals: State<'_, Terminals>, id: u32) -> Response {
     let sessions = terminals.lock();
-    let output = sessions.get(&id).map(|session| session.unread.take());
+    let output = sessions.get(&id).map(|session| session.output.take());
     Response::new(output.unwrap_or_default())
 }
 
@@ -863,33 +894,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lets_a_program_wait_until_the_page_has_caught_up() {
-        let unread = Arc::new(Unread::new());
-        assert!(unread.add(&[1; UNREAD_BYTES + 1]));
-
-        let (send, added) = mpsc::channel();
-        let program = unread.clone();
-        thread::spawn(move || {
-            for byte in 2..4 {
-                let _ = send.send(program.add(&[byte; UNREAD_BYTES + 1]));
-            }
-        });
-        let short = Duration::from_millis(50);
-        let long = Duration::from_secs(5);
-        assert!(added.recv_timeout(short).is_err());
-
-        assert_eq!(unread.take(), [1; UNREAD_BYTES + 1]);
-        assert_eq!(added.recv_timeout(long), Ok(true));
-        assert!(added.recv_timeout(short).is_err());
-
-        // Closing the tab releases it, and nothing is kept.
-        unread.close();
-        assert_eq!(added.recv_timeout(long), Ok(false));
-        assert!(unread.take().is_empty());
-        drop(unread.wait_for(0));
-    }
-
-    #[test]
     fn collects_output_until_it_is_due_or_full() {
         let (send, output) = mpsc::channel();
         let ms = Duration::from_millis;
@@ -942,7 +946,7 @@ mod tests {
             master: pty.master,
             child,
             input: mpsc::channel().0,
-            unread: Arc::new(Unread::new()),
+            output: Arc::new(Output::new()),
         };
         (session, reader)
     }
@@ -1030,20 +1034,28 @@ mod tests {
             writer.write_all(keys.as_bytes()).unwrap();
             let shown = read_until(&mut reader, answer);
             assert!(shown.contains(answer), "{answer:?} not in {shown:?}");
+            shown
         };
 
         // Each prompt and the start of each command are marked.
         press("", "\x1b]133;A\x07");
         press("", "[ready]");
         press("\x1b[A", "npm run dev");
-        press(
+        let shown = press(
             "\x15fc -ln -9 >list; echo $OWN ${ZDOTDIR-none} $HISTFILE >own; echo do''ne\r",
-            "\x1b]133;C\x07",
+            "\x1b]133;D;0;duration=",
         );
-        press("", "done");
-        press("exit\r", "exit");
+        assert!(shown.contains("\x1b]133;C;cmdline_url=fc -ln -9 >list; echo $OWN"));
+        assert!(shown.contains("done"));
+        // How it ended, and how long it took.
+        let shown = press("(sleep 0.3; echo 50%; exit 7)\r", "\x1b]133;D;7;duration=");
+        assert!(shown.contains("cmdline_url=(sleep 0.3; echo 50%25; exit 7)\x07"));
+        // Return alone is no command.
+        press("\r\rexit\r", "cmdline_url=exit");
         // It can't finish while its last output waits for a reader.
-        let _ = io::copy(&mut reader, &mut io::sink());
+        let mut rest = Vec::new();
+        let _ = reader.read_to_end(&mut rest);
+        assert!(!String::from_utf8_lossy(&rest).contains("133;D"));
         child.wait().unwrap();
         drop(finished);
 
@@ -1099,6 +1111,36 @@ mod tests {
     }
 
     #[test]
+    fn signals_reach_the_program_and_never_the_shell() {
+        // Only interactive shells give each command a group of its own.
+        let script = "zsh -fic 'sleep 30 | sleep 30; echo the-end; read'; read";
+        let (session, mut reader) = open(script, &home());
+        let reading = thread::spawn(move || read_until(&mut reader, "the-end"));
+        let start = Instant::now();
+        while !reading.is_finished() && start.elapsed() < Duration::from_secs(10) {
+            // Not Ctrl+C, after which a shell leaves out the rest of the line.
+            session.signal(15);
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(reading.join().unwrap().contains("the-end"));
+        assert!(is_running(session.pid.unwrap()));
+        session.end();
+    }
+
+    #[test]
+    fn leaves_a_shell_at_its_prompt_alone() {
+        let (session, mut reader) = open("echo ready; read", &home());
+        read_until(&mut reader, "ready");
+        for signal in [2, 15, 9] {
+            assert!(!session.signal(signal));
+        }
+        assert!(is_running(session.pid.unwrap()));
+        drop(reader);
+        session.end();
+    }
+
+    #[test]
     fn password_prompts_are_not_the_shell_prompt() {
         let (session, mut reader) = open("echo ready; read -s; echo", &home());
         read_until(&mut reader, "ready");
@@ -1115,8 +1157,7 @@ mod tests {
             history: (1..=commands)
                 .map(|number| format!("echo {number}"))
                 .collect(),
-            screen: String::new(),
-            group: None,
+            ..Default::default()
         }
     }
 
@@ -1180,7 +1221,7 @@ mod tests {
     #[test]
     fn keeps_only_the_screens_of_saved_tabs() {
         let folder = scratch("screens");
-        for screen in ["1a", "2b", "3c", "4d", "1a.new"] {
+        for screen in ["1a", "2b", "3c", "4d", "5e", "1a.new"] {
             fs::write(folder.join(screen), "text").unwrap();
         }
         let with_screen = |screen: &str| SavedTab {
@@ -1189,7 +1230,15 @@ mod tests {
         };
         let mut state = TerminalPersistedState::default();
         state.save_arrangement("Work", 0, vec![with_screen("1a"), tab(1)], Vec::new());
-        let tabs = vec![with_screen("3c")];
+        let pane = SavedPane {
+            screen: "4d".into(),
+            ..Default::default()
+        };
+        let split = SavedTab {
+            split: vec![pane],
+            ..with_screen("3c")
+        };
+        let tabs = vec![split];
         state.last_session = Some(SavedArrangement::new(
             "a".into(),
             "A".into(),
@@ -1204,7 +1253,7 @@ mod tests {
             .map(|file| file.unwrap().file_name())
             .collect();
         left.sort();
-        assert_eq!(left, ["1a", "3c"]);
+        assert_eq!(left, ["1a", "3c", "4d"]);
         forget_screens(&folder.join("missing"), &state);
         fs::remove_dir_all(folder).unwrap();
     }
@@ -1215,6 +1264,7 @@ mod tests {
             "tabs":[{"title":"","cwd":"/tmp","history":["ls"]}],"updated_at":5}]}"#;
         let state: TerminalPersistedState = serde_json::from_str(json).unwrap();
         assert_eq!(state.arrangements[0].tabs[0].group, None);
+        assert!(state.arrangements[0].tabs[0].split.is_empty());
         assert_eq!(state.arrangements[0].tabs[0].screen, "");
         assert!(state.arrangements[0].groups.is_empty());
     }

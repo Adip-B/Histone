@@ -24,6 +24,7 @@ function createPopover(button, panel, { onOpen, onClose }) {
   }
 
   function onPointerDown({ target }) {
+    if (target.closest('.confirm')) return; // A question about what was chosen here
     if (!panel.contains(target) && !button.contains(target)) close({ refocus: false });
   }
 
@@ -57,14 +58,19 @@ function iconButton(icon, label) {
 
 /**
  * actions: getState() => TerminalPersistedState, save(name), restore(saved),
- * remove(saved), setAutoRestore(on), onClose(). All but the first return
- * promises that fail with a message.
+ * remove(saved), setAutoRestore(on), findPresets(), startPreset(preset),
+ * forgetPreset(preset), writePreset(), onClose(). All but the first and the last return
+ * promises that fail with a message. `startPreset` gives false if nothing was started.
  */
 export function createWorkspacesPopover(button, panel, actions) {
   panel.innerHTML = `
     <h3 class="frame-title">Workspaces</h3>
     <ul class="popover-list"></ul>
     <p class="popover-empty">Save your open tabs, with their groups, folders and what is on their screens, to get them back in one click.</p>
+    <h3 class="frame-title popover-second">Projects</h3>
+    <ul class="popover-list"></ul>
+    <p class="popover-empty">A <code>.histone.json</code> in a project's folder starts all of its servers in one click. Open their tabs, then write it down.</p>
+    <button class="text-button popover-write" type="button">Write .histone.json from the open tabs</button>
     <p class="popover-error" role="status" hidden></p>
     <label class="switch popover-rule">
       <input type="checkbox" role="switch" />
@@ -78,8 +84,9 @@ export function createWorkspacesPopover(button, panel, actions) {
   const form = panel.querySelector('form');
   const name = form.querySelector('input');
   const save = form.querySelector('button');
-  const list = panel.querySelector('ul');
-  const empty = panel.querySelector('.popover-empty');
+  const [list, projectList] = panel.querySelectorAll('ul');
+  const [empty, noProjects] = panel.querySelectorAll('.popover-empty');
+  const write = panel.querySelector('.popover-write');
   const problem = panel.querySelector('.popover-error');
   const autoRestore = panel.querySelector('[role=switch]');
 
@@ -100,8 +107,48 @@ export function createWorkspacesPopover(button, panel, actions) {
       }),
     );
     empty.hidden = arrangements.length > 0;
+    renderProjects();
     autoRestore.checked = isOn;
     renderSave();
+  }
+
+  let projects = []; // Read again whenever the panel opens
+
+  async function readProjects() {
+    projects = await actions.findPresets();
+    renderProjects();
+  }
+
+  function renderProjects() {
+    projectList.replaceChildren(
+      ...projects.map((preset) => {
+        const { name: title, folder, tabs, problem: isWrong, isAgreed } = preset;
+        const start = element('button', 'popover-item', title);
+        start.title = isWrong ? `${folder}/.histone.json: ${isWrong}` : `Start ${title}, from ${folder}`;
+        start.append(element('span', 'popover-note', isWrong ? 'can\'t be read' : count(tabs, 'tab')));
+        start.addEventListener('click', () => {
+          attempt(async () => {
+            if (isWrong) throw `${folder}/.histone.json: ${isWrong}`;
+            if ((await actions.startPreset(preset)) !== false) popover.close();
+            else await readProjects();
+          });
+        });
+        const row = element('li', 'popover-row');
+        row.append(start);
+        if (isAgreed) {
+          const forget = iconButton(ICONS.close, `Take ${title} off the list. The file stays`);
+          forget.addEventListener('click', () =>
+            attempt(async () => {
+              await actions.forgetPreset(preset);
+              await readProjects();
+            }),
+          );
+          row.append(forget);
+        }
+        return row;
+      }),
+    );
+    noProjects.hidden = projects.length > 0;
   }
 
   function renderSave() {
@@ -133,6 +180,12 @@ export function createWorkspacesPopover(button, panel, actions) {
       name.value = '';
     });
   });
+  write.addEventListener('click', () => {
+    attempt(async () => {
+      await actions.writePreset();
+      await readProjects();
+    });
+  });
   autoRestore.addEventListener('change', () => {
     attempt(() => actions.setAutoRestore(autoRestore.checked));
   });
@@ -143,6 +196,7 @@ export function createWorkspacesPopover(button, panel, actions) {
       problem.hidden = true;
       render();
       name.focus();
+      readProjects().catch(console.error);
     },
     onClose: actions.onClose,
   });

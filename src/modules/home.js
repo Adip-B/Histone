@@ -4,20 +4,22 @@
 // stops while nobody can see it.
 
 import { createPicture } from './home/picture.js';
+import { decode } from './shared/ascii.js';
+import { greet } from './shared/greeting.js';
 import { ICONS } from './shared/icons.js';
 
 const TEMPLATE = `
   <div class="home">
     <header class="home-bar" data-tauri-drag-region="deep">
-      <h2>Home</h2>
+      <h2 data-ref="title"></h2>
       <button class="home-caption" data-ref="caption" type="button" title="Show the next animation" aria-label="Next animation"></button>
     </header>
     <ul class="card home-list" data-ref="list" aria-label="Modules"></ul>
   </div>
 `;
 
-/** `others` gives the modules to list, and `open` shows one of them. */
-export function createHome({ others, open }) {
+/** `others` gives the modules to list, `open` shows one of them, `current` the settings. */
+export function createHome({ others, open, current }) {
   let view = null; // Only while on the stage
 
   function mount(container) {
@@ -27,7 +29,11 @@ export function createHome({ others, open }) {
       refs[element.dataset.ref] = element;
     }
 
+    const { userName, homePicture } = current();
+    decode(refs.title, greet(userName));
+
     const picture = createPicture({
+      kind: homePicture,
       onCaption(text) {
         refs.caption.textContent = text;
       },

@@ -6,11 +6,12 @@ import { createLogo } from '../shared/logo.js';
 const SHORTCUTS = [
   ['⌘T', 'New tab'],
   ['⌘W', 'Close tab'],
+  ['⌘D', 'Split'],
   ['⌘1-9', 'Go to tab'],
   ['⇧⌘R', 'Rename tab'],
   ['⇧⌘G', 'Group tab'],
   ['⌘R', 'Run last command again'],
-  ['⌘F', 'Find'],
+  ['⌘F', 'Find, filter logs'],
   ['⌘K', 'Clear'],
   ['⌃R', 'Search history'],
 ];

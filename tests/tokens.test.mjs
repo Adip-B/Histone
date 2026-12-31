@@ -22,12 +22,17 @@ test('dark looks the same whether macOS or Settings asks for it', () => {
 
 const ACCENTS = ['graphite', 'blue', 'indigo', 'emerald', 'amber', 'mono'];
 
-/** The color of `name` with everything that belongs to a theme and an accent, as linear light. */
+/**
+ * The color of `name` with everything that belongs to a theme and an accent, as linear light.
+ * A number as the accent is the hue of one's own color.
+ */
 function linearRgb(theme, accent, name) {
+  const isOwn = typeof accent === 'number';
   const values = {
     ...light,
     ...(theme === 'dark' && chosen),
-    ...valuesIn(`:root[data-accent='${accent}'] {`),
+    ...valuesIn(`:root[data-accent='${isOwn ? 'custom' : accent}'] {`),
+    ...(isOwn && { '--custom-hue': String(accent) }),
   };
   let color = values[name];
   while (/var\(/.test(color)) color = color.replace(/var\((--[\w-]+)\)/g, (_, inner) => values[inner]);
@@ -83,7 +88,8 @@ test('text is easy to read with every accent', () => {
     ['--term-blue', '--term-background'],
   ];
   for (const theme of ['light', 'dark']) {
-    for (const accent of ACCENTS) {
+    const hues = Array.from({ length: 36 }, (_, index) => index * 10);
+    for (const accent of [...ACCENTS, ...hues]) {
       for (const pair of pairs) {
         const ratio = contrast(theme, accent, ...pair);
         assert.ok(ratio >= 4.5, `${pair.join(' on ')}, ${accent}, ${theme}: ${ratio.toFixed(2)}`);

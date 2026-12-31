@@ -13,7 +13,19 @@ pub type Selector = *const c_void;
 extern "C" {
     fn objc_getClass(name: *const c_char) -> Object;
     fn sel_registerName(name: *const c_char) -> Selector;
+    fn object_getClass(object: Object) -> Object;
+    fn class_getSuperclass(class: Object) -> Object;
+    fn class_getMethodImplementation(class: Object, name: Selector) -> *const ();
+    fn class_addMethod(
+        class: Object,
+        name: Selector,
+        method: *const (),
+        types: *const c_char,
+    ) -> bool;
     pub fn objc_msgSend();
+    /// For messages that give back something large.
+    #[cfg(target_arch = "x86_64")]
+    pub fn objc_msgSend_stret();
 }
 
 /// Nothing if there is no such class.
@@ -25,6 +37,27 @@ pub fn class(name: &CStr) -> Object {
 pub fn selector(name: &CStr) -> Selector {
     // SAFETY: It copies the name.
     unsafe { sel_registerName(name.as_ptr()) }
+}
+
+/// Teaches the class of an object a message. Does nothing if it has its own answer.
+///
+/// # Safety
+/// `types` has to describe `method`, which takes the object and the selector first.
+pub unsafe fn add_method(object: Object, message: &CStr, method: *const (), types: &CStr) {
+    class_addMethod(
+        object_getClass(object),
+        selector(message),
+        method,
+        types.as_ptr(),
+    );
+}
+
+/// What the class above that of an object does with a message.
+///
+/// # Safety
+/// The object has to exist.
+pub unsafe fn inherited(object: Object, message: Selector) -> *const () {
+    class_getMethodImplementation(class_getSuperclass(object_getClass(object)), message)
 }
 
 /// Sends a message that takes nothing and gives back an object.

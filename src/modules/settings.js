@@ -4,8 +4,10 @@
 // function that applies settings, because only it knows the sidebar.
 
 import { moveTo, visibleModules } from './shared/arrangement.js';
+import { installedFonts } from './shared/fonts.js';
 import { ICONS } from './shared/icons.js';
-import { LEAST, MOST, NORMAL, zoomBy } from './shared/zoom.js';
+import { describeShortcut, shortcutOf } from './shared/shortcut.js';
+import { NORMAL, zoomBy } from './shared/zoom.js';
 
 const { invoke } = window.__TAURI__.core;
 
@@ -23,10 +25,21 @@ const CHOICES = {
     ['emerald', 'Emerald'],
     ['amber', 'Amber'],
     ['mono', 'Monochrome'],
+    ['custom', 'Your own'],
   ],
   uiDensity: [
     ['comfortable', 'Comfortable'],
     ['compact', 'Compact'],
+  ],
+  homePicture: [
+    ['last', 'Last shown'],
+    ['new', 'New each time'],
+    ['still', 'Still'],
+  ],
+  cursorStyle: [
+    ['block', 'Block'],
+    ['bar', 'Bar'],
+    ['underline', 'Underline'],
   ],
 };
 
@@ -46,45 +59,98 @@ const checkbox = (key, title) => `
     <span class="switch"><input id="settings-${key}" data-switch="${key}" type="checkbox" role="switch" /></span>
   </div>`;
 
+const stepper = (key, title, place) => `
+  <div class="settings-row">
+    <span id="settings-${key}">${title}</span>
+    <div class="segments stepper" role="group" aria-labelledby="settings-${key}">
+      <button type="button" data-zoom="${key}" data-by="-1" aria-label="Smaller" title="Smaller (⌘- ${place})">-</button>
+      <output data-size="${key}"></output>
+      <button type="button" data-zoom="${key}" data-by="1" aria-label="Larger" title="Larger (⌘+ ${place})">+</button>
+    </div>
+  </div>`;
+
 const TEMPLATE = `
   <div class="settings">
-    <section class="card settings-card" aria-labelledby="settings-appearance">
-      <h3 class="frame-title" id="settings-appearance">Appearance</h3>
-      ${segments('theme', 'Theme')}
-      <div class="settings-row">
-        <span id="settings-accent">Accent color</span>
-        <div class="swatches" role="group" aria-labelledby="settings-accent">
-          ${CHOICES.accentColor
-            .map(
-              ([value, label]) =>
-                `<button class="swatch" type="button" data-key="accentColor" data-value="${value}" title="${label}" aria-label="${label}" style="--swatch: var(--${value})"></button>`,
-            )
-            .join('')}
+    <div class="settings-column">
+      <section class="card settings-card" aria-labelledby="settings-appearance">
+        <h3 class="frame-title" id="settings-appearance">Appearance</h3>
+        ${segments('theme', 'Theme')}
+        <div class="settings-row">
+          <span id="settings-accent">Accent color</span>
+          <div class="swatches" role="group" aria-labelledby="settings-accent">
+            ${CHOICES.accentColor
+              .map(
+                ([value, label]) =>
+                  `<button class="swatch" type="button" data-key="accentColor" data-value="${value}" title="${label}" aria-label="${label}" style="--swatch: var(--${value})"></button>`,
+              )
+              .join('')}
+          </div>
         </div>
-      </div>
-      ${segments('uiDensity', 'Interface density')}
-      ${checkbox('compactSidebar', 'Compact sidebar')}
-      ${checkbox('verticalTabs', 'Vertical terminal tabs')}
-      <div class="settings-row">
-        <span id="settings-zoom">Terminal text size</span>
-        <div class="segments stepper" role="group" aria-labelledby="settings-zoom">
-          <button type="button" data-zoom="-1" aria-label="Smaller" title="Smaller (⌘- in the Terminal)">-</button>
-          <output data-ref="zoom"></output>
-          <button type="button" data-zoom="1" aria-label="Larger" title="Larger (⌘+ in the Terminal)">+</button>
+        <div class="settings-row" data-ref="hueRow">
+          <label for="settings-hue">Your color</label>
+          <input class="hue" id="settings-hue" data-ref="hue" type="range" min="0" max="359" />
         </div>
-      </div>
-      ${checkbox('asciiArtwork', 'Album art as ASCII')}
-      ${checkbox('tintArtwork', 'Tint album art with the accent color')}
-    </section>
+        <div class="settings-row">
+          <label for="settings-font">Font</label>
+          <span class="select"><select id="settings-font" data-ref="font"></select>${ICONS.down}</span>
+        </div>
+        ${stepper('interfaceZoom', 'Interface size', 'outside the Terminal')}
+        ${segments('uiDensity', 'Interface density')}
+        ${checkbox('asciiArtwork', 'Album art as ASCII')}
+        ${checkbox('tintArtwork', 'Tint album art with the accent color')}
+      </section>
 
-    <section class="card settings-card" aria-labelledby="settings-modules">
-      <h3 class="frame-title" id="settings-modules">Sidebar &amp; Modules</h3>
-      <div class="settings-row">
-        <label for="settings-default">Open at launch</label>
-        <span class="select"><select id="settings-default" data-ref="startup"></select>${ICONS.down}</span>
-      </div>
-      <ul class="arrange" data-ref="list" aria-label="Order and visibility"></ul>
-    </section>
+      <section class="card settings-card" aria-labelledby="settings-home">
+        <h3 class="frame-title" id="settings-home">Home</h3>
+        <div class="settings-row">
+          <label for="settings-name">Your name</label>
+          <input class="field settings-name" id="settings-name" data-ref="name" type="text" maxlength="40" placeholder="For a greeting" autocomplete="off" spellcheck="false" />
+        </div>
+        ${segments('homePicture', 'Animation')}
+      </section>
+
+      <section class="card settings-card" aria-labelledby="settings-modules">
+        <h3 class="frame-title" id="settings-modules">Sidebar &amp; Modules</h3>
+        <div class="settings-row">
+          <label for="settings-default">Open at launch</label>
+          <span class="select"><select id="settings-default" data-ref="startup"></select>${ICONS.down}</span>
+        </div>
+        ${checkbox('compactSidebar', 'Compact sidebar')}
+        <ul class="arrange" data-ref="list" aria-label="Order and visibility"></ul>
+      </section>
+    </div>
+
+    <div class="settings-column">
+      <section class="card settings-card" aria-labelledby="settings-terminal">
+        <h3 class="frame-title" id="settings-terminal">Terminal</h3>
+        ${checkbox('verticalTabs', 'Vertical tabs')}
+        ${stepper('terminalZoom', 'Text size', 'in the Terminal')}
+        ${segments('cursorStyle', 'Cursor')}
+        ${checkbox('cursorBlink', 'Blinking cursor')}
+        ${checkbox('markErrors', 'Highlight requests that failed (4xx, 5xx)')}
+        ${checkbox('hideNotModified', 'Hide requests answered with 304')}
+        ${checkbox('notifyWhenDone', 'Notify when long commands end')}
+        <div class="settings-row">
+          <label for="settings-editor">Open files in</label>
+          <span class="select"><select id="settings-editor" data-ref="editor"></select>${ICONS.down}</span>
+        </div>
+        ${checkbox('gpuDrawing', 'Draw with the graphics chip')}
+      </section>
+
+      <section class="card settings-card" aria-labelledby="settings-visor">
+        <h3 class="frame-title" id="settings-visor">Visor</h3>
+        <p class="settings-about">Slides Histone down from the top of the screen, from any app, and up again.</p>
+        <div class="settings-row">
+          <span id="settings-shortcut">Shortcut</span>
+          <div class="settings-buttons" role="group" aria-labelledby="settings-shortcut">
+            <button class="text-button settings-keys" data-ref="keys" type="button"></button>
+            <button class="text-button" data-ref="keysOff" type="button">Turn Off</button>
+            <button class="text-button" data-ref="tryVisor" type="button">Try</button>
+          </div>
+        </div>
+        <p class="settings-about is-bad" data-ref="keysProblem" role="status" hidden></p>
+      </section>
+    </div>
 
     <footer class="settings-footer">
       <p data-ref="error" role="status"></p>
@@ -99,6 +165,7 @@ export function createSettings({ modules, current, apply }) {
   let dragged = null; // The module being dragged
   let gap = null; // Where it would land
   let saving = Promise.resolve();
+  let isRecording = false; // Waits for the keys of the visor
 
   /* ------------------------------------------------------------ Lifecycle */
 
@@ -113,13 +180,30 @@ export function createSettings({ modules, current, apply }) {
     refs.view.addEventListener('click', ({ target }) => {
       const choice = target.closest('[data-key]');
       if (choice) change({ [choice.dataset.key]: choice.dataset.value });
-      const by = Number(target.closest('[data-zoom]')?.dataset.zoom ?? 0);
-      if (by) change({ terminalZoom: zoomBy(current().terminalZoom ?? NORMAL, by) });
+      const { zoom, by } = target.closest('[data-zoom]')?.dataset ?? {};
+      if (zoom) change({ [zoom]: zoomBy(zoom, current()[zoom] ?? NORMAL, Number(by)) });
     });
     refs.view.addEventListener('change', ({ target }) => {
       if (target.dataset.switch) change({ [target.dataset.switch]: target.checked });
     });
     refs.startup.addEventListener('change', () => change({ defaultModule: refs.startup.value }));
+    refs.font.append(new Option('Standard', 'system'), ...installedFonts().map((name) => new Option(name, name)));
+    refs.font.addEventListener('change', () => change({ font: refs.font.value }));
+    refs.editor.append(new Option('First one found', 'auto'));
+    invoke('editors_list').then((editors) => {
+      refs?.editor.append(...editors.map((name) => new Option(name, name)));
+      render();
+    }, console.error);
+    refs.editor.addEventListener('change', () => change({ editor: refs.editor.value }));
+    refs.keys.addEventListener('click', () => record(!isRecording));
+    refs.keys.addEventListener('blur', () => record(false));
+    refs.keys.addEventListener('keydown', press);
+    refs.keysOff.addEventListener('click', () => change({ visorShortcut: '' }));
+    refs.tryVisor.addEventListener('click', () => invoke('visor_toggle').catch(console.error));
+    refs.name.addEventListener('change', () => change({ userName: refs.name.value.trim() }));
+    // Shows at once, but is only saved when the slider is let go.
+    refs.hue.addEventListener('input', () => apply({ ...current(), customHue: Number(refs.hue.value) }));
+    refs.hue.addEventListener('change', () => change({ customHue: Number(refs.hue.value) }));
     refs.reset.addEventListener('click', reset);
     refs.list.addEventListener('dragover', dragOver);
     refs.list.addEventListener('dragleave', (event) => {
@@ -127,12 +211,14 @@ export function createSettings({ modules, current, apply }) {
     });
     refs.list.addEventListener('drop', drop);
     render();
+    checkShortcut();
   }
 
   function unmount() {
     refs = null;
     rows.clear();
     dragged = null;
+    isRecording = false;
   }
 
   /* -------------------------------------------------------------- Changing */
@@ -141,6 +227,33 @@ export function createSettings({ modules, current, apply }) {
     const settings = apply({ ...current(), ...changes });
     render();
     store(() => invoke('settings_save', { settings }));
+    if ('visorShortcut' in changes) checkShortcut();
+  }
+
+  /** Another app may have the same one. */
+  async function checkShortcut() {
+    await saving;
+    const problem = await invoke('visor_problem').catch(() => null);
+    if (!refs) return;
+    refs.keysProblem.hidden = !problem;
+    if (problem) refs.keysProblem.textContent = 'This one doesn\'t work. Another app may use it already';
+  }
+
+  function record(isOn) {
+    isRecording = isOn;
+    render();
+  }
+
+  /** While it is recording, the next keys are the shortcut. */
+  function press(event) {
+    if (!isRecording || event.key === 'Tab') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') return record(false);
+    const visorShortcut = shortcutOf(event);
+    if (!visorShortcut) return;
+    isRecording = false;
+    change({ visorShortcut });
   }
 
   async function reset() {
@@ -148,6 +261,7 @@ export function createSettings({ modules, current, apply }) {
     if (!defaults) return;
     apply(defaults);
     render();
+    checkShortcut();
   }
 
   /** One after the other, so that the last change is also the last one saved. */
@@ -232,11 +346,32 @@ export function createSettings({ modules, current, apply }) {
       box.checked = Boolean(settings[box.dataset.switch]);
     }
 
-    const { terminalZoom: zoom = NORMAL } = settings;
-    refs.zoom.textContent = `${zoom}%`;
-    const [smaller, larger] = refs.view.querySelectorAll('[data-zoom]');
-    smaller.disabled = zoom <= LEAST;
-    larger.disabled = zoom >= MOST;
+    for (const output of refs.view.querySelectorAll('[data-size]')) {
+      output.textContent = `${settings[output.dataset.size] ?? NORMAL}%`;
+    }
+    for (const button of refs.view.querySelectorAll('[data-zoom]')) {
+      const { zoom, by } = button.dataset;
+      const size = settings[zoom] ?? NORMAL;
+      button.disabled = zoomBy(zoom, size, Number(by)) === size;
+    }
+    refs.hueRow.hidden = settings.accentColor !== 'custom';
+    refs.hue.value = settings.customHue ?? 200;
+    refs.name.value = settings.userName ?? '';
+    refs.font.value = settings.font ?? 'system';
+    // One that has been removed from this Mac since.
+    if (refs.font.selectedIndex < 0) refs.font.value = 'system';
+
+    refs.editor.value = settings.editor ?? 'auto';
+    if (refs.editor.selectedIndex < 0) refs.editor.value = 'auto';
+    const { visorShortcut = '' } = settings;
+    refs.keys.textContent = isRecording
+      ? 'Press the keys…'
+      : visorShortcut
+        ? describeShortcut(visorShortcut)
+        : 'Off';
+    refs.keys.title = isRecording ? 'Escape keeps the old one' : 'Click to change it';
+    refs.keys.ariaPressed = String(isRecording);
+    refs.keysOff.hidden = !visorShortcut;
 
     const visible = visibleModules(settings);
     const { moduleOrder } = settings;

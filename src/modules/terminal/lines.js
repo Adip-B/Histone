@@ -27,3 +27,17 @@ export function lineAt(buffer, row) {
   } while (buffer.getLine(end)?.isWrapped);
   return { first, end, text, cells };
 }
+
+/**
+ * The same without the places of its letters, which is a lot quicker: { text, end }, with
+ * the row after its last one. `row` has to be its first.
+ */
+export function textAt(buffer, row) {
+  let text = '';
+  let end = row;
+  do {
+    text += buffer.getLine(end)?.translateToString(true) ?? '';
+    end += 1;
+  } while (buffer.getLine(end)?.isWrapped);
+  return { text, end };
+}

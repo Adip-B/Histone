@@ -1,5 +1,7 @@
-// Web addresses in a terminal. They open with ⌘ held, so that a click still only clicks.
+// Web addresses and files in a terminal. They open with ⌘ held, so that a click still
+// only clicks.
 
+import { filesIn } from './files.js';
 import { lineAt } from './lines.js';
 
 const LINK =
@@ -32,26 +34,45 @@ function toOpen(address) {
   return url.replace(/^(https?:\/\/)(?:0\.0\.0\.0|\[::\])(?=[:/]|$)/i, '$1localhost');
 }
 
-/** What xterm asks for links. `hover` gets the address below the pointer, or nothing. */
-export function createLinkProvider(term, { hover, open }) {
+/**
+ * What xterm asks for links: web addresses, and files that are really there. A link is
+ * { url } or { path, line, column }.
+ *
+ *   find    (names) => where these files are, or null for each that isn't there
+ *   hover   gets what is below the pointer, in words, or nothing
+ *   open    gets the link that was clicked
+ */
+export function createLinkProvider(term, { find, hover, open }) {
+  async function filesOf(text, links) {
+    const files = filesIn(text).filter(({ index, length }) =>
+      links.every((link) => index >= link.index + link.length || link.index >= index + length),
+    );
+    if (!files.length) return [];
+    const paths = await find(files.map(({ name }) => name)).catch(() => []);
+    return files.map((file, at) => ({ ...file, path: paths[at] })).filter(({ path }) => path);
+  }
+
   return {
-    provideLinks(number, callback) {
+    async provideLinks(number, callback) {
       const { text, cells } = lineAt(term.buffer.active, number - 1);
-      const links = linksIn(text).map(({ index, length, url }) => {
+      const urls = linksIn(text);
+      const found = [...urls, ...(await filesOf(text, urls))].map((link) => {
+        const { index, length, url, path } = link;
         const [startRow, startColumn] = cells[index];
         const [endRow, endColumn, width] = cells[index + length - 1];
+        const name = url ?? `${path.replace(/^\/Users\/[^/]+/, '~')}${link.line ? `:${link.line}` : ''}`;
         return {
-          text: url,
+          text: name,
           range: {
             start: { x: startColumn + 1, y: startRow + 1 },
             end: { x: endColumn + width, y: endRow + 1 },
           },
-          activate: (event) => event.metaKey && open(url),
-          hover: () => hover(url),
+          activate: (event) => event.metaKey && open(link),
+          hover: () => hover(name),
           leave: () => hover(''),
         };
       });
-      callback(links.length ? links : undefined);
+      callback(found.length ? found : undefined);
     },
   };
 }

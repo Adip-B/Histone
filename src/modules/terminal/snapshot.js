@@ -6,11 +6,23 @@ const RESET = '\x1b[0m';
 
 /** Everything up to the row `end`, with a line break at the end. Empty if there is nothing. */
 export function takeSnapshot(term, end) {
+  const { text, hasText } = drawLines(term, 0, end);
+  return hasText ? text : '';
+}
+
+/**
+ * The lines from the row `from` up to the row `end`. `isWanted` gets each without its
+ * colors, and the rows it takes, and says whether it stays.
+ */
+export function drawLines(term, from, end, isWanted = () => true) {
   const buffer = term.buffer.normal; // Not the one of full-screen programs
   const cell = buffer.getNullCell();
   let text = '';
   let hasText = false;
-  for (let row = 0; row < end; row += 1) {
+  let drawn = ''; // The line so far
+  let plain = '';
+  let first = from;
+  for (let row = from; row < end; row += 1) {
     const line = buffer.getLine(row);
     const next = row + 1 < end ? buffer.getLine(row + 1) : null;
     const goesOn = Boolean(next?.isWrapped);
@@ -20,17 +32,23 @@ export function takeSnapshot(term, end) {
       line.getCell(column, cell);
       if (cell.getWidth() === 0) continue; // The second half of a wide character
       const wanted = styleOf(cell);
-      if (wanted !== style) text += `\x1b[0${wanted}m`;
+      if (wanted !== style) drawn += `\x1b[0${wanted}m`;
       style = wanted;
       const letters = cell.getChars() || ' ';
-      hasText ||= letters !== ' ';
-      text += letters;
+      plain += letters;
+      drawn += letters;
     }
     // Before the line break, or a background would spread over the next line.
-    if (style) text += RESET;
-    if (!goesOn) text += '\r\n';
+    if (style) drawn += RESET;
+    if (goesOn) continue;
+    if (isWanted(plain, row + 1 - first)) {
+      hasText ||= plain.trim() !== '';
+      text += `${drawn}\r\n`;
+    }
+    drawn = plain = '';
+    first = row + 1;
   }
-  return hasText ? text : '';
+  return { text, hasText };
 }
 
 /** The row after the last one that isn't empty. */
@@ -66,7 +84,7 @@ export function linesBelow(term, marker) {
 }
 
 /** The first row of a line that may go on over several. */
-function startOf(buffer, row) {
+export function startOf(buffer, row) {
   while (row > 0 && buffer.getLine(row)?.isWrapped) row -= 1;
   return row;
 }
