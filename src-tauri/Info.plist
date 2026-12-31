@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Histone uses this to play and pause apps that are in the background, and commands you run in its terminal may use it, too.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Network Probe measures how quickly your router answers, when you run its tests.</string>
+</dict>
+</plist>

@@ -1,0 +1,154 @@
+# Histone
+
+A macOS utility hub. Its modules are Now Playing, Terminal, System and Network Probe.
+
+Built with Tauri 2 and Rust. The interface is plain HTML, CSS and JavaScript with no build step.
+
+## Run it
+
+```bash
+cd src-tauri && cargo tauri dev
+```
+
+To build an app you can keep:
+
+```bash
+cd src-tauri && cargo tauri build --bundles app
+```
+
+Now Playing needs a small helper. Without it, the module shows this hint and picks the helper up once it is installed:
+
+```bash
+brew install media-control
+```
+
+## Now Playing
+
+The app that has been playing the longest gets the main player. The others are listed below it: first those that are playing, in the order they started, then paused ones, the latest first. When the main player pauses, the next one moves up.
+
+macOS only announces the app that played last. Histone asks about the others every two seconds, and once at launch about the common players and browsers. Paused apps leave the list after 15 minutes, except the one the play key would start. After two minutes of pause, Histone lets go of the cover and asks for it again when it is needed.
+
+- **Jump to** takes a time such as 1:30, 90 or 1:02:03. -15 and +15 step through the song.
+- **Lyrics** come from [lrclib.net](https://lrclib.net), a free collection that needs no account. It is only asked while the lyrics are open, and learns the title, artist, album and length of the song. If the words are timed, they follow the music and a click on a line jumps there. Many videos and lesser-known songs have none.
+- **The speaker menu** changes where the sound of the whole Mac goes, as in Control Center. AirPlay speakers appear in it once macOS is connected to them.
+- **The app's name** opens that app. **The cover** switches between picture and ASCII.
+
+Buttons reach the app that played last, and Music and Spotify at any time. The first time Histone controls one of those two in the background, macOS asks for permission. For any other app in the background the buttons are switched off, because macOS would pass the click to a different app.
+
+## Terminal
+
+| Keys | Action |
+| --- | --- |
+| ⌘T, ⌘W | New tab, close tab |
+| ⌘1 to ⌘9, ⇧⌘[ and ⇧⌘] | Switch tabs |
+| ⌘K | Clear |
+| ⇧⌘H | History of this tab |
+| Double-click a tab | Rename it; an empty name gives the title back to the shell |
+
+In the history, Return puts the first match on the prompt and ⌘Return runs it.
+
+Each tab keeps its last 2,000 lines. The first shell starts when the Terminal is opened, not when Histone is.
+
+Closing the window only hides Histone, so shells keep running. Quitting ends them.
+
+### Ports
+
+The Ports button opens a list of the ports that programs on this Mac have open, next to the terminals. Click one to see its details and what it writes to the macOS log. That log rarely contains what a server prints; for a server started in Histone, Jump to Tab leads there.
+
+The list is updated every 2.5 seconds while it is open and visible. While it is closed, the number on the button is updated when you open the Terminal, come back to the window, or start or end something in a tab. The log shows the latest 400 lines.
+
+✕ asks the program to stop (SIGTERM). With ⌥ held, it is forced to (SIGKILL). Histone makes sure first; Return and Escape cancel.
+
+Without administrator rights, macOS only lists programs that run under your own account.
+
+### What is saved
+
+Everything is in `~/Library/Application Support/com.local.histone/terminal_state.json`, which only you can read:
+
+- `last_session`: the open tabs, saved shortly after each change.
+- `arrangements`: the sets saved under Workspaces.
+- `auto_restore`: whether the last session comes back on launch. On by default.
+
+Each tab is stored with its name, folder and latest 100 commands. What was on screen isn't stored, and programs aren't started again.
+
+Some things are left out of the history on purpose: input to running programs, `ssh` sessions and password prompts, and commands that start with a space.
+
+If the file can't be read, it is moved to `terminal_state.damaged.json` and Histone starts fresh.
+
+## System
+
+Processor, memory, storage, battery and the eight busiest programs, by memory or processor use. ✕ ends a program as in Ports, after making sure, and forces it to with ⌥ held.
+
+It is updated every two seconds while it is visible, and not at all otherwise. Storage and battery change slowly, so they are read every ten seconds. The list stays in place while the pointer is over it.
+
+`sysinfo` can't read the programs of other users, so those come from `ps`.
+
+## Network Probe
+
+Shows whether the network inspects, filters or blocks connections, and which product does it. Nothing runs until you click; a full run takes a few seconds. It contacts example.com, github.com, gitlab.com, captive.apple.com, 1.1.1.1, 8.8.8.8 and test pages of Fortinet, Sophos and Cisco, which a network administrator may see.
+
+| Guard | Certificate issued by | Block page, header or redirect | DNS or proxy |
+| --- | --- | --- | --- |
+| Fortinet | Fortinet, FortiGate | FortiGuard, FortiGate, `fgtauth` | 208.91.112.55, FortiGuard DNS servers |
+| Sophos | Sophos, Cyberoam, Astaro | the same, `xgfirewall`, its block sentence | |
+| Cisco Umbrella | Cisco, Umbrella, OpenDNS | Umbrella, OpenDNS, `block.opendns.com` | 146.112.61.x, OpenDNS servers |
+| Others | their name | their name or domain | their name in an alias or proxy address |
+
+The others are Palo Alto, Zscaler, SonicWall, Securly, Lightspeed, Smoothwall, Barracuda, ContentKeeper, Linewize and iBoss. The full list of words is `VENDORS` in `network_probe.rs`.
+
+- **Certificates** are checked against the public authorities that come with macOS, not the keychain, where an organisation may have added its own. Any other issuer counts as "Custom / Org CA".
+- **Pages** that the site itself sent, proven by its certificate, never count as block pages. Without that rule, the test pages of Fortinet and Sophos raise an alarm on every network.
+- **DNS** answers are compared with 1.1.1.1. Different addresses alone aren't filtering, because large sites have many.
+- **VPN ports** don't answer strangers. "Open" there means that packets leave your network.
+
+The tests connect directly, even if macOS is set to use a proxy.
+
+## Settings
+
+At the bottom of the sidebar, or ⌘, from anywhere. Every change applies and is saved at once, in `~/Library/Application Support/com.local.histone/settings.json`. Unknown values in that file are replaced by the defaults, and a damaged file is moved to `settings.damaged.json`.
+
+- **Appearance:** theme, accent, density, a sidebar with icons only, album art as ASCII and album art in the accent's color. The small covers of other apps are tinted, but stay pictures.
+- **Sidebar & Modules:** what opens at launch, and the order and visibility of modules. Drag them or use the arrows. The last visible module can't be hidden.
+
+## Look
+
+`src/styles/tokens.css` has every color. Backgrounds, lines, text and the terminal are all made from `--hue`, so an accent only names its hue and the whole app follows. Red, green and the terminal's own colors stay as they are. A test checks that text is readable with every accent in both themes.
+
+The icons are in `src/modules/shared/icons.js`, drawn on a grid of 16 by 16 with straight strokes and square dots. The app icon is DNA wound around a histone, written in A, C, G and T: `src-tauri/icons/icon.svg`, and `icon-small.svg` for 32 pixels and less. The logo in the sidebar is drawn live by `shared/spool.js`.
+
+## Add a module
+
+1. Write `src/modules/<name>.js` and add it to `MODULES` in `src/main.js`. The comment there lists what a module needs. It then shows up in the sidebar and in Settings by itself.
+2. If it needs Rust, write `src-tauri/src/modules/<name>.rs`, name it in `modules/mod.rs`, and register its commands in `lib.rs`. Start helpers that keep running through `guard.rs`, so that they end with Histone even after a crash.
+
+`src/modules/shared/kill.js` has the button that ends a program, with its ⌥ state. `shared/confirm.js` asks "Are you sure?".
+
+Two things keep memory low. Tauri sends every event as a script, and WebKit holds on to recent ones, so send large data as the answer to a command instead, as `get_artwork` and `terminal_read` do. And stop timers in `unmount` and while `document.hidden` is true.
+
+To replace `media-control`, write another `MediaBridge` in `now_playing.rs`. The interface doesn't change.
+
+## Tests
+
+```bash
+cd src-tauri && cargo test
+```
+
+```bash
+node --test tests/*.test.mjs
+```
+
+Two more use the internet. One asks lrclib.net for an old folk song, the other runs the whole Network Probe and prints the result:
+
+```bash
+cd src-tauri && cargo test lyrics -- --ignored
+```
+
+```bash
+cd src-tauri && cargo test real_network -- --ignored --nocapture
+```
+
+## License
+
+MIT, © 2026 Adip B. See [LICENSE](LICENSE).
+
+The terminal uses [xterm.js](https://github.com/xtermjs/xterm.js), which is also under the MIT License. Its copyright notice is in `src/vendor/xterm/LICENSE`.

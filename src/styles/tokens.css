@@ -1,0 +1,292 @@
+/* Every color, size and duration in the app. Light first, dark below.
+
+   The page sets three attributes on the root element, as chosen in Settings:
+   data-theme    auto, light or dark
+   data-accent   graphite, blue, indigo, emerald or amber
+   data-density  comfortable or compact
+
+   Every surface, line and shade of text is a lightness in one hue, --hue, so that an
+   accent recolors the whole app instead of standing out from it. --tint says how
+   strong the hue is, --hue-2 is the second color of the logo.
+
+   The app's own violet and pink are those of the dyes that make cell nuclei visible
+   under a microscope, which is where histones are. */
+
+:root {
+  color-scheme: light dark;
+
+  --hue: 292;
+  --hue-2: 352;
+  --tint: 1;
+
+  --text: oklch(0.231 calc(0.051 * var(--tint)) var(--hue));
+  --text-2: oklch(0.429 calc(0.051 * var(--tint)) var(--hue));
+  --text-3: oklch(0.497 calc(0.051 * var(--tint)) var(--hue));
+
+  --ground: oklch(0.965 calc(0.012 * var(--tint)) var(--hue));
+  /* Solid, as whatever is behind the window would turn it gray. */
+  --side: oklch(0.985 calc(0.01 * var(--tint)) var(--hue));
+  --popover: oklch(0.987 calc(0.007 * var(--tint)) var(--hue));
+  --well: oklch(0.929 calc(0.019 * var(--tint)) var(--hue));
+  --line: oklch(0.728 calc(0.048 * var(--tint)) var(--hue));
+  --edge: oklch(0.811 calc(0.04 * var(--tint)) var(--hue));
+
+  --hover: oklch(0.386 calc(0.129 * var(--tint)) var(--hue) / 0.09);
+  --press: oklch(0.386 calc(0.129 * var(--tint)) var(--hue) / 0.17);
+  --selected: oklch(0.386 calc(0.129 * var(--tint)) var(--hue) / 0.13);
+  --on-solid: oklch(0.987 calc(0.007 * var(--tint)) var(--hue)); /* On every accent */
+  --good: #1d7340;
+  --danger: #bb2249;
+  --on-danger: #fff;
+
+  --graphite: #514a69;
+  --blue: #1a5bc4;
+  --indigo: #5a43c6;
+  --emerald: #0b7050;
+  --amber: #8a5200;
+
+  /* The logo, inside the app. */
+  --logo-top: oklch(0.345 0.105 var(--hue));
+  --logo-bottom: oklch(0.215 0.062 var(--hue));
+  --spool-thread-dark: oklch(0.416 0.147 var(--hue));
+  --spool-thread-light: oklch(0.750 0.114 var(--hue));
+  --spool-thread-ink: oklch(0.285 0.117 var(--hue));
+  --spool-core-dark: oklch(0.466 0.154 var(--hue-2));
+  --spool-core-light: oklch(0.784 0.126 var(--hue-2));
+  --spool-core-ink: oklch(0.401 0.127 var(--hue-2));
+  --spool-top: oklch(0.835 0.106 var(--hue-2));
+
+  --term-background: oklch(0.965 calc(0.012 * var(--tint)) var(--hue));
+  --term-foreground: oklch(0.231 calc(0.051 * var(--tint)) var(--hue));
+  --term-cursor: #5a43c6;
+  --term-cursor-accent: oklch(0.965 calc(0.012 * var(--tint)) var(--hue));
+  --term-selection-background: #5a43c633;
+  --term-black: oklch(0.231 calc(0.051 * var(--tint)) var(--hue));
+  --term-red: #bb2249;
+  --term-green: #1d7340;
+  --term-yellow: #855800;
+  --term-blue: #2f55c4;
+  --term-magenta: #9a2f86;
+  --term-cyan: #0c6d7e;
+  --term-white: oklch(0.833 calc(0.034 * var(--tint)) var(--hue));
+  --term-bright-black: oklch(0.522 calc(0.05 * var(--tint)) var(--hue));
+  --term-bright-red: #d43a62;
+  --term-bright-green: #2b8d52;
+  --term-bright-yellow: #a06c00;
+  --term-bright-blue: #4a71e0;
+  --term-bright-magenta: #b8479f;
+  --term-bright-cyan: #16859a;
+  --term-bright-white: #ffffff;
+
+  /* Graphite is the app's own ink. */
+  --accent: var(--text);
+  --accent-subtle: var(--selected);
+  --focus: var(--indigo);
+
+  /* Type. One face, one width: everything sits on a grid of characters. */
+  --font: ui-monospace, 'SF Mono', Menlo, monospace;
+  --font-terminal: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, monospace;
+  --size-figure: 24px;
+  --size-title: 19px;
+  --size-lead: 14px;
+  --size-body: 12px;
+  --size-small: 11px;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  /* Layout */
+  --sidebar: 208px;
+  --scrollbar: 14px; /* What xterm uses */
+  --scrollbar-grip: color-mix(in oklab, var(--text-3) 60%, var(--edge));
+  --titlebar: 52px;
+  --row: 26px; /* Something to click, in a list */
+  --row-slim: 23px; /* A line of a table */
+  --row-pad: 6px; /* Above and below rows that are as tall as their text */
+
+  /* Lines that are drawn as backgrounds, and the marks on the corners of cards. */
+  --rule: linear-gradient(var(--edge), var(--edge));
+  --corners: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='27' height='27' stroke='%23000' fill='none'%3E%3Cpath d='M1 4.5h7M4.5 1v7M19 4.5h7M22.5 1v7M1 22.5h7M4.5 19v7M19 22.5h7M22.5 19v7'/%3E%3C/svg%3E");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --text: oklch(0.937 calc(0.026 * var(--tint)) var(--hue));
+    --text-2: oklch(0.762 calc(0.047 * var(--tint)) var(--hue));
+    --text-3: oklch(0.666 calc(0.053 * var(--tint)) var(--hue));
+
+    --ground: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
+    --side: oklch(0.236 calc(0.054 * var(--tint)) var(--hue) / 0.74);
+    --popover: oklch(0.238 calc(0.053 * var(--tint)) var(--hue));
+    --well: oklch(0.259 calc(0.061 * var(--tint)) var(--hue));
+    --line: oklch(0.447 calc(0.078 * var(--tint)) var(--hue));
+    --edge: oklch(0.362 calc(0.073 * var(--tint)) var(--hue));
+
+    --hover: oklch(0.760 calc(0.135 * var(--tint)) var(--hue) / 0.1);
+    --press: oklch(0.760 calc(0.135 * var(--tint)) var(--hue) / 0.2);
+    --selected: oklch(0.760 calc(0.135 * var(--tint)) var(--hue) / 0.15);
+    --on-solid: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
+    --good: #7fdca6;
+    --danger: #ff7d98;
+    --on-danger: #2a0914;
+
+    --graphite: #b4accd;
+    --blue: #82b4ff;
+    --indigo: #b3a4ff;
+    --emerald: #6ad9ae;
+    --amber: #f2bd62;
+
+    --spool-thread-dark: oklch(0.527 0.154 var(--hue));
+    --spool-thread-light: oklch(0.985 0.012 var(--hue));
+    --spool-thread-ink: oklch(0.385 0.134 var(--hue));
+    --spool-core-dark: oklch(0.418 0.131 var(--hue-2));
+    --spool-core-light: oklch(0.767 0.130 var(--hue-2));
+    --spool-core-ink: oklch(0.333 0.110 var(--hue-2));
+    --spool-top: oklch(0.813 0.122 var(--hue-2));
+
+    --term-background: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
+    --term-foreground: oklch(0.912 calc(0.032 * var(--tint)) var(--hue));
+    --term-cursor: #ff9ac4;
+    --term-cursor-accent: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
+    --term-selection-background: #b3a4ff44;
+    --term-black: oklch(0.350 calc(0.064 * var(--tint)) var(--hue));
+    --term-red: #ff7d98;
+    --term-green: #7fdca6;
+    --term-yellow: #f2c573;
+    --term-blue: #8fb0ff;
+    --term-magenta: #ff9ac4;
+    --term-cyan: #7bd6e6;
+    --term-white: oklch(0.875 calc(0.038 * var(--tint)) var(--hue));
+    --term-bright-black: oklch(0.624 calc(0.056 * var(--tint)) var(--hue));
+    --term-bright-red: #ffa0b4;
+    --term-bright-green: #a2efc1;
+    --term-bright-yellow: #ffdb99;
+    --term-bright-blue: #b0c8ff;
+    --term-bright-magenta: #ffbedb;
+    --term-bright-cyan: #a5ebf6;
+    --term-bright-white: #ffffff;
+  }
+}
+
+/* The same again for when dark is chosen in Settings. CSS can't say "or" between a
+   media query and a selector; tests/tokens.test.mjs checks that both stay equal. */
+:root[data-theme='dark'] {
+  --text: oklch(0.937 calc(0.026 * var(--tint)) var(--hue));
+  --text-2: oklch(0.762 calc(0.047 * var(--tint)) var(--hue));
+  --text-3: oklch(0.666 calc(0.053 * var(--tint)) var(--hue));
+
+  --ground: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
+  --side: oklch(0.236 calc(0.054 * var(--tint)) var(--hue) / 0.74);
+  --popover: oklch(0.238 calc(0.053 * var(--tint)) var(--hue));
+  --well: oklch(0.259 calc(0.061 * var(--tint)) var(--hue));
+  --line: oklch(0.447 calc(0.078 * var(--tint)) var(--hue));
+  --edge: oklch(0.362 calc(0.073 * var(--tint)) var(--hue));
+
+  --hover: oklch(0.760 calc(0.135 * var(--tint)) var(--hue) / 0.1);
+  --press: oklch(0.760 calc(0.135 * var(--tint)) var(--hue) / 0.2);
+  --selected: oklch(0.760 calc(0.135 * var(--tint)) var(--hue) / 0.15);
+  --on-solid: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
+  --good: #7fdca6;
+  --danger: #ff7d98;
+  --on-danger: #2a0914;
+
+  --graphite: #b4accd;
+  --blue: #82b4ff;
+  --indigo: #b3a4ff;
+  --emerald: #6ad9ae;
+  --amber: #f2bd62;
+
+  --spool-thread-dark: oklch(0.527 0.154 var(--hue));
+  --spool-thread-light: oklch(0.985 0.012 var(--hue));
+  --spool-thread-ink: oklch(0.385 0.134 var(--hue));
+  --spool-core-dark: oklch(0.418 0.131 var(--hue-2));
+  --spool-core-light: oklch(0.767 0.130 var(--hue-2));
+  --spool-core-ink: oklch(0.333 0.110 var(--hue-2));
+  --spool-top: oklch(0.813 0.122 var(--hue-2));
+
+  --term-background: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
+  --term-foreground: oklch(0.912 calc(0.032 * var(--tint)) var(--hue));
+  --term-cursor: #ff9ac4;
+  --term-cursor-accent: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
+  --term-selection-background: #b3a4ff44;
+  --term-black: oklch(0.350 calc(0.064 * var(--tint)) var(--hue));
+  --term-red: #ff7d98;
+  --term-green: #7fdca6;
+  --term-yellow: #f2c573;
+  --term-blue: #8fb0ff;
+  --term-magenta: #ff9ac4;
+  --term-cyan: #7bd6e6;
+  --term-white: oklch(0.875 calc(0.038 * var(--tint)) var(--hue));
+  --term-bright-black: oklch(0.624 calc(0.056 * var(--tint)) var(--hue));
+  --term-bright-red: #ffa0b4;
+  --term-bright-green: #a2efc1;
+  --term-bright-yellow: #ffdb99;
+  --term-bright-blue: #b0c8ff;
+  --term-bright-magenta: #ffbedb;
+  --term-bright-cyan: #a5ebf6;
+  --term-bright-white: #ffffff;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root:root:root {
+    --side: var(--well);
+  }
+}
+
+/* -------------------------------------------------- Chosen in Settings */
+
+:root:is([data-accent='blue'], [data-accent='indigo'], [data-accent='emerald'], [data-accent='amber']) {
+  --accent-subtle: color-mix(in srgb, var(--accent) 16%, transparent);
+  --focus: var(--accent);
+  --term-cursor: var(--accent);
+  --term-selection-background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+:root[data-accent='blue'] {
+  --accent: var(--blue);
+  --hue: 258;
+  --hue-2: 312;
+}
+
+:root[data-accent='indigo'] {
+  --accent: var(--indigo);
+  --hue: 285;
+  --hue-2: 330;
+  --tint: 1.4;
+}
+
+:root[data-accent='emerald'] {
+  --accent: var(--emerald);
+  --hue: 166;
+  --hue-2: 210;
+  --tint: 0.8;
+}
+
+:root[data-accent='amber'] {
+  --accent: var(--amber);
+  --hue: 72;
+  --hue-2: 32;
+  --tint: 0.75;
+}
+
+:root[data-density='compact'] {
+  --space-2: 6px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --row: 22px;
+  --row-slim: 20px;
+  --row-pad: 3px;
+}

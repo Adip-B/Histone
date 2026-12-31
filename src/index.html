@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Histone</title>
+    <link rel="stylesheet" href="vendor/xterm/xterm.css" />
+    <link rel="stylesheet" href="styles/tokens.css" />
+    <link rel="stylesheet" href="styles/main.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <!-- Empty: the traffic lights sit here. -->
+      <div class="sidebar-top" data-tauri-drag-region></div>
+      <div class="brand" data-tauri-drag-region="deep">
+        <div id="brand-spool" class="brand-spool"></div>
+        <h1>Histone</h1>
+      </div>
+      <nav aria-labelledby="modules-label">
+        <h2 id="modules-label">Modules</h2>
+        <ul id="module-list"></ul>
+      </nav>
+      <div id="sidebar-footer" class="sidebar-footer"></div>
+    </aside>
+
+    <main class="stage">
+      <header class="stage-header" data-tauri-drag-region="deep">
+        <h2 id="stage-title"></h2>
+      </header>
+      <section id="stage-view" class="stage-view" aria-labelledby="stage-title"></section>
+    </main>
+  </body>
+</html>
