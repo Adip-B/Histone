@@ -1012,7 +1012,7 @@ button.lyrics-line:hover {
 
 /* -------------------------------------------------------------- Terminal */
 
-.terminal {
+.terminal-view {
   position: relative;
   flex: 1;
   display: flex;
@@ -1275,7 +1275,7 @@ button.lyrics-line:hover {
 /* Vertical tabs, as chosen in Settings: a column between the sidebar and the
    terminal. The line beside it stops where the open tab is. */
 :root[data-vertical-tabs] {
-  .terminal {
+  .terminal-view {
     --tabs: 196px;
     display: grid;
     grid-template: minmax(0, 1fr) auto / var(--tabs) minmax(0, 1fr);
@@ -1741,7 +1741,7 @@ button.lyrics-line:hover {
 }
 
 @container stage (width < 640px) {
-  :root[data-vertical-tabs] .terminal {
+  :root[data-vertical-tabs] .terminal-view {
     --tabs: 156px;
   }
 }

@@ -104,7 +104,7 @@ function unmount() {
 
 function build() {
   root = document.createElement('div');
-  root.className = 'terminal';
+  root.className = 'terminal-view'; // xterm calls its own element "terminal"
   root.innerHTML = TEMPLATE;
   refs = {};
   for (const element of root.querySelectorAll('[data-ref]')) {
@@ -137,6 +137,7 @@ function build() {
   refs.portsButton.addEventListener('click', portManager.toggle);
 
   new ResizeObserver(fitActive).observe(refs.panes);
+  sight = new IntersectionObserver(noticeSight);
   const repaint = () => {
     const theme = readTheme();
     for (const { term } of tabs) term.options.theme = theme;
@@ -273,6 +274,7 @@ function createTab({ title, cwd, history, group }) {
   const fit = new window.FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(pane);
+  sight.observe(pane);
   // Tabs that open in the background are measured now, while still visible.
   if (pane.offsetWidth) fit.fit();
 
@@ -287,6 +289,8 @@ function createTab({ title, cwd, history, group }) {
     hasAddress: false, // Something printed one since the last Enter
     news: '', // "output" or "bell", since the tab was last in front
     wasShown: false,
+    isInSight: true, // As xterm assumes at first, see `fitActive`
+    sighting: null,
     history: history.slice(-HISTORY_LIMIT), // Oldest first
     recorder: createCommandRecorder(screenOf(term)),
     cols: 0, // The size the shell was last told
@@ -359,6 +363,8 @@ function closeTab(tab) {
   tab.id = null;
   tab.fit.dispose();
   tab.term.dispose();
+  sight.unobserve(tab.pane);
+  clearTimeout(tab.sighting);
   tab.pane.remove();
   tab.header.remove();
   if (tab === active) activate(tabs[index] ?? tabs[index - 1] ?? null);
@@ -857,9 +863,33 @@ function closePopovers() {
 
 /* ------------------------------------------------------------------ Size */
 
+let sight = null;
+
+/**
+ * A terminal that comes back is out of sight for xterm until the next frame. A
+ * new size would wait until then, but not its scroll bar, which would keep the
+ * height of the old one. So `noticeSight` calls this again.
+ */
 function fitActive() {
   // A detached or hidden terminal has no size to fit to.
-  if (onStage && active?.pane.offsetWidth) active.fit.fit();
+  if (onStage && active?.isInSight && active.pane.offsetWidth) active.fit.fit();
+}
+
+function noticeSight(entries) {
+  for (const { target, isIntersecting } of entries) {
+    const tab = tabs.find(({ pane }) => pane === target);
+    if (!tab) continue;
+    clearTimeout(tab.sighting);
+    if (!isIntersecting) {
+      tab.isInSight = false;
+      continue;
+    }
+    // xterm's own observer hears of it at the same time, and has to go first.
+    tab.sighting = setTimeout(() => {
+      tab.isInSight = true;
+      fitActive();
+    });
+  }
 }
 
 /** Tells the shell its size, one call at a time so that the last one wins. */
