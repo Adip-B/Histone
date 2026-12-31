@@ -52,6 +52,8 @@ function element(tag, className, text) {
   return made;
 }
 
+const count = ({ length }, thing) => `${length} ${thing}${length === 1 ? '' : 's'}`;
+
 function iconButton(icon, label) {
   const button = element('button', 'terminal-button');
   button.innerHTML = icon;
@@ -150,7 +152,7 @@ export function createWorkspacesPopover(button, panel, actions) {
   panel.innerHTML = `
     <h3 class="frame-title">Workspaces</h3>
     <ul class="popover-list"></ul>
-    <p class="popover-empty">Save your open tabs, with their folders and history, to get them back in one click.</p>
+    <p class="popover-empty">Save your open tabs, with their groups, folders and history, to get them back in one click.</p>
     <p class="popover-error" role="status" hidden></p>
     <label class="switch popover-rule">
       <input type="checkbox" role="switch" />
@@ -173,10 +175,10 @@ export function createWorkspacesPopover(button, panel, actions) {
     const { arrangements, auto_restore: isOn } = actions.getState();
     list.replaceChildren(
       ...arrangements.map((saved) => {
-        const count = saved.tabs.length;
+        const sizes = [count(saved.tabs, 'tab'), saved.groups.length && count(saved.groups, 'group')];
         const restore = element('button', 'popover-item', saved.name);
         restore.title = `Restore ${saved.name}`;
-        restore.append(element('span', 'popover-note', `${count} ${count === 1 ? 'tab' : 'tabs'}`));
+        restore.append(element('span', 'popover-note', sizes.filter(Boolean).join(', ')));
         restore.addEventListener('click', () => attempt(() => actions.restore(saved), true));
         const remove = iconButton(ICONS.trash, `Delete ${saved.name}`);
         remove.addEventListener('click', () => attempt(() => actions.remove(saved)));

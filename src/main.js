@@ -120,6 +120,7 @@ export function applySettings(newSettings) {
   dataset.accent = settings.accentColor ?? 'graphite';
   dataset.density = settings.uiDensity ?? 'comfortable';
   document.body.classList.toggle('sidebar-compact', Boolean(settings.compactSidebar));
+  root.toggleAttribute('data-vertical-tabs', Boolean(settings.verticalTabs));
   root.toggleAttribute('data-ascii-artwork', Boolean(settings.asciiArtwork));
   root.toggleAttribute('data-tint-artwork', Boolean(settings.tintArtwork));
   renderSidebar();

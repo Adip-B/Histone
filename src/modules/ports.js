@@ -10,8 +10,8 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const POLL_MS = 2500;
-/** How long a program that was just started may take to open its port. */
-const START_MS = 3000;
+/** When to look for the port of a program that was just started, one after the other. */
+const START_MS = [1500, 5000];
 const LOG_LINES = 400;
 
 const TEMPLATE = `
@@ -56,8 +56,8 @@ const TEMPLATE = `
 `;
 
 /**
- * actions: showTab(id) brings a terminal to the front, countChanged(number)
- * updates the button, toggled(isOpen) runs after the pane opens or closes.
+ * actions: showTab(id) brings a terminal to the front, portsChanged(ports) runs
+ * whenever they were looked up, toggled(isOpen) after the pane opens or closes.
  */
 export function createPortManager(panel, actions) {
   panel.innerHTML = TEMPLATE;
@@ -84,7 +84,7 @@ export function createPortManager(panel, actions) {
   const isOpen = () => !panel.hidden;
 
   // Ports are looked up regularly only while the pane is open and can be seen.
-  // Otherwise the number on the button is updated when there is a reason to:
+  // Otherwise the button and the tabs are updated when there is a reason to:
   // the module or the window comes back, or `expectChange` is called.
 
   function resume() {
@@ -125,17 +125,20 @@ export function createPortManager(panel, actions) {
 
   let pollTimer = null;
   let asking = null;
+  let waits = []; // What is left of START_MS
 
   function schedule() {
     clearTimeout(pollTimer);
-    if (onStage && isOpen() && !document.hidden) pollTimer = setTimeout(refresh, POLL_MS);
+    if (!onStage || document.hidden) return;
+    const wait = isOpen() ? POLL_MS : waits.shift();
+    if (wait) pollTimer = setTimeout(refresh, wait);
   }
 
   /** A command or a shell has just started or ended. */
   function expectChange() {
     if (!onStage || isOpen()) return;
-    clearTimeout(pollTimer);
-    pollTimer = setTimeout(refresh, START_MS);
+    waits = [...START_MS];
+    schedule();
   }
 
   /** Asks for the ports now, then again after a while. */
@@ -155,7 +158,7 @@ export function createPortManager(panel, actions) {
       if (isOpen()) killer.say(error);
       return;
     }
-    actions.countChanged(ports.length);
+    actions.portsChanged(ports);
     killer.check((pid) => ports.some((entry) => entry.pid === pid));
     if (isOpen()) render();
   }

@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use super::ports::{output_of, split_word};
 use super::storage::{self, describe};
 
 const DATA_EVENT: &str = "terminal:data";
@@ -48,6 +49,8 @@ const QUEUED_READS: usize = 64;
 /// Commands kept per tab.
 const HISTORY_LIMIT: usize = 100;
 const STATE_FILE: &str = "terminal_state.json";
+/// Characters of a command that a question shows.
+const RUNNING_LIMIT: usize = 60;
 
 /// What both events carry.
 #[derive(Clone, Serialize)]
@@ -157,11 +160,15 @@ impl TerminalSession {
             let flags = termios.local_flags.bits();
             flags & ICANON != 0 && flags & ECHO == 0
         });
-        let foreground = self
-            .master
-            .process_group_leader()
-            .and_then(|pid| u32::try_from(pid).ok());
+        let foreground = self.foreground();
         foreground.is_some() && foreground == self.pid && !hidden
+    }
+
+    /// The process group that has the keyboard: the shell's own at the prompt.
+    fn foreground(&self) -> Option<u32> {
+        self.master
+            .process_group_leader()
+            .and_then(|pid| u32::try_from(pid).ok())
     }
 }
 
@@ -182,6 +189,21 @@ impl Terminals {
             .collect()
     }
 
+    /// What runs in the terminals, in front of the prompt or behind it.
+    pub fn running(&self) -> Vec<Running> {
+        let mut shells: Vec<_> = self
+            .lock()
+            .iter()
+            .filter_map(|(id, session)| Some((*id, session.pid?, session.foreground())))
+            .collect();
+        if shells.is_empty() {
+            return Vec::new();
+        }
+        shells.sort_unstable();
+        let columns = ["-axww", "-o", "pid=,ppid=,pgid=,args="];
+        find_running(&output_of("/bin/ps", &columns).unwrap_or_default(), &shells)
+    }
+
     /// Ends every shell. Called when the app quits and when the page reloads,
     /// which loses the screens the shells were drawn on.
     pub fn shutdown(&self) {
@@ -193,6 +215,77 @@ impl Terminals {
         for session in sessions {
             session.end();
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Running programs
+// ---------------------------------------------------------------------------
+
+/// A program that would end with its terminal.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Running {
+    /// The terminal it runs in.
+    id: u32,
+    command: String,
+}
+
+/// Reads `ps -o pid=,ppid=,pgid=,args=`. `shells` lists each terminal with its
+/// shell and the process group in the foreground. A pipeline counts as one.
+fn find_running(output: &str, shells: &[(u32, u32, Option<u32>)]) -> Vec<Running> {
+    let processes: Vec<(u32, u32, u32, &str)> = output
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = split_word(line)?;
+            let (parent, rest) = split_word(rest)?;
+            let (group, command) = split_word(rest)?;
+            Some((
+                pid.parse().ok()?,
+                parent.parse().ok()?,
+                group.parse().ok()?,
+                command,
+            ))
+        })
+        .collect();
+
+    let mut running = Vec::new();
+    for &(id, shell, foreground) in shells {
+        let mut groups = Vec::new();
+        for &(pid, parent, group, command) in &processes {
+            // The leader of the foreground may have lost the shell as its parent.
+            let is_job = parent == shell || Some(pid) == foreground;
+            if !is_job || group == shell || groups.contains(&group) {
+                continue;
+            }
+            if Some(group) != foreground && is_helper(command) {
+                continue;
+            }
+            groups.push(group);
+            running.push(Running {
+                id,
+                command: shorten(command),
+            });
+        }
+    }
+    running
+}
+
+/// Prompt themes keep copies of the shell and small services in the background.
+fn is_helper(command: &str) -> bool {
+    let program = shorten(command);
+    let name = program.split(' ').next().unwrap_or_default();
+    ["zsh", "-zsh", "bash", "-bash", "fish", "-fish"].contains(&name)
+        || name.starts_with("gitstatusd")
+}
+
+/// Leaves out where the program is, and the end of long commands.
+fn shorten(command: &str) -> String {
+    let (path, arguments) = command.split_at(command.find(' ').unwrap_or(command.len()));
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let text = format!("{name}{arguments}");
+    match text.char_indices().nth(RUNNING_LIMIT) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
     }
 }
 
@@ -350,6 +443,16 @@ pub struct SavedTab {
     pub cwd: String,
     /// Oldest first, at most [`HISTORY_LIMIT`].
     pub history: Vec<String>,
+    /// Its place in the arrangement's `groups`, if it belongs to one.
+    pub group: Option<usize>,
+}
+
+/// Tabs that belong together, in the order of the tab bar.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedGroup {
+    pub name: String,
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -359,6 +462,7 @@ pub struct SavedArrangement {
     pub name: String,
     pub active_index: usize,
     pub tabs: Vec<SavedTab>,
+    pub groups: Vec<SavedGroup>,
     /// Milliseconds since 1970.
     pub updated_at: u64,
 }
@@ -382,7 +486,13 @@ impl Default for TerminalPersistedState {
 }
 
 impl SavedArrangement {
-    fn new(id: String, name: String, active_index: usize, mut tabs: Vec<SavedTab>) -> Self {
+    fn new(
+        id: String,
+        name: String,
+        active_index: usize,
+        mut tabs: Vec<SavedTab>,
+        groups: Vec<SavedGroup>,
+    ) -> Self {
         for tab in &mut tabs {
             let excess = tab.history.len().saturating_sub(HISTORY_LIMIT);
             tab.history.drain(..excess);
@@ -392,6 +502,7 @@ impl SavedArrangement {
             name,
             active_index: active_index.min(tabs.len().saturating_sub(1)),
             tabs,
+            groups,
             updated_at: since_1970().as_millis() as u64,
         }
     }
@@ -404,6 +515,7 @@ impl TerminalPersistedState {
         name: &str,
         active_index: usize,
         tabs: Vec<SavedTab>,
+        groups: Vec<SavedGroup>,
     ) -> SavedArrangement {
         let existing = self
             .arrangements
@@ -413,7 +525,7 @@ impl TerminalPersistedState {
             Some(saved) => saved.id.clone(),
             None => format!("{:x}", since_1970().as_nanos()),
         };
-        let arrangement = SavedArrangement::new(id, name.to_owned(), active_index, tabs);
+        let arrangement = SavedArrangement::new(id, name.to_owned(), active_index, tabs, groups);
         match existing {
             Some(saved) => *saved = arrangement.clone(),
             None => self.arrangements.push(arrangement.clone()),
@@ -539,6 +651,11 @@ pub fn terminal_at_prompt(terminals: State<'_, Terminals>, id: u32) -> bool {
 }
 
 #[tauri::command(async)]
+pub fn terminal_running(terminals: State<'_, Terminals>) -> Vec<Running> {
+    terminals.running()
+}
+
+#[tauri::command(async)]
 pub fn terminal_get_cwd(terminals: State<'_, Terminals>, id: u32) -> Result<String, String> {
     let pid = with(&terminals, id, |session| Ok(session.pid))?;
     let folder = pid.and_then(current_folder);
@@ -573,13 +690,14 @@ pub fn terminal_save_arrangement(
     name: String,
     active_index: usize,
     tabs: Vec<SavedTab>,
+    groups: Vec<SavedGroup>,
 ) -> Result<SavedArrangement, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("The arrangement needs a name".into());
     }
     change_state(&app, |state| {
-        state.save_arrangement(name, active_index, tabs)
+        state.save_arrangement(name, active_index, tabs, groups)
     })
 }
 
@@ -595,6 +713,7 @@ pub fn terminal_save_last_session(
     app: AppHandle,
     active_index: usize,
     tabs: Vec<SavedTab>,
+    groups: Vec<SavedGroup>,
     auto_restore: Option<bool>,
 ) -> Result<(), String> {
     change_state(&app, |state| {
@@ -603,6 +722,7 @@ pub fn terminal_save_last_session(
             "Last session".into(),
             active_index,
             tabs,
+            groups,
         ));
         if let Some(auto_restore) = auto_restore {
             state.auto_restore = auto_restore;
@@ -812,12 +932,19 @@ mod tests {
             history: (1..=commands)
                 .map(|number| format!("echo {number}"))
                 .collect(),
+            group: None,
         }
     }
 
     #[test]
     fn keeps_only_the_latest_100_commands() {
-        let saved = SavedArrangement::new("a".into(), "A".into(), 9, vec![tab(130), tab(3)]);
+        let saved = SavedArrangement::new(
+            "a".into(),
+            "A".into(),
+            9,
+            vec![tab(130), tab(3)],
+            Vec::new(),
+        );
         assert_eq!(saved.tabs[0].history.len(), 100);
         assert_eq!(saved.tabs[0].history[0], "echo 31");
         assert_eq!(saved.tabs[0].history[99], "echo 130");
@@ -836,9 +963,17 @@ mod tests {
         );
 
         let mut state = TerminalPersistedState::default();
-        let first = state.save_arrangement("Work", 0, vec![tab(2)]);
-        state.save_arrangement("Home", 0, vec![tab(1)]);
-        let again = state.save_arrangement("Work", 1, vec![tab(2), tab(4)]);
+        let first = state.save_arrangement("Work", 0, vec![tab(2)], Vec::new());
+        state.save_arrangement("Home", 0, vec![tab(1)], Vec::new());
+        let grouped = SavedTab {
+            group: Some(0),
+            ..tab(4)
+        };
+        let servers = SavedGroup {
+            name: "Servers".into(),
+            collapsed: true,
+        };
+        let again = state.save_arrangement("Work", 1, vec![tab(2), grouped], vec![servers]);
         assert_eq!(first.id, again.id);
         assert_eq!(state.arrangements.len(), 2);
         state.auto_restore = false;
@@ -856,5 +991,59 @@ mod tests {
         );
         assert!(path.with_extension("damaged.json").exists());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn reads_a_file_from_before_there_were_groups() {
+        let json = r#"{"arrangements":[{"id":"1","name":"Work","active_index":0,
+            "tabs":[{"title":"","cwd":"/tmp","history":["ls"]}],"updated_at":5}]}"#;
+        let state: TerminalPersistedState = serde_json::from_str(json).unwrap();
+        assert_eq!(state.arrangements[0].tabs[0].group, None);
+        assert!(state.arrangements[0].groups.is_empty());
+    }
+
+    #[test]
+    fn finds_what_runs_in_each_terminal() {
+        let output = "\
+            100     1   100 /bin/zsh -l
+            200     1   200 /bin/zsh -l
+            300     1   300 /bin/zsh -l
+            400     1   400 /bin/zsh -l
+            201   200   201 /opt/homebrew/bin/python3 -m http.server 2000
+            202   201   201 /usr/bin/helper
+            301   300   301 /usr/bin/yes
+            302   300   301 /usr/bin/head -5
+            303   300   303 node server.js
+            304   300   304 /bin/zsh -l
+            305   300   305 /opt/gitstatusd-darwin-arm64 -G v1
+            401   400   401 bash build.sh
+            900     1   900 /sbin/launchd";
+        let shells = [
+            (1, 100, Some(100)),
+            (2, 200, Some(201)),
+            (3, 300, Some(301)),
+            (4, 400, Some(401)),
+        ];
+        let found: Vec<_> = find_running(output, &shells)
+            .into_iter()
+            .map(|running| (running.id, running.command))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (2, "python3 -m http.server 2000".to_owned()),
+                (3, "yes".to_owned()),
+                (3, "node server.js".to_owned()),
+                (4, "bash build.sh".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn shortens_long_commands() {
+        assert_eq!(shorten("/usr/bin/yes"), "yes");
+        let long = shorten(&format!("/bin/echo {}", "é".repeat(200)));
+        assert_eq!(long.chars().count(), RUNNING_LIMIT + 1);
+        assert!(long.ends_with('…'));
     }
 }

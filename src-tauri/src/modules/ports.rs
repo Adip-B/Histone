@@ -181,7 +181,7 @@ fn parse_commands(output: &str) -> HashMap<u32, String> {
         .collect()
 }
 
-fn split_word(text: &str) -> Option<(&str, &str)> {
+pub fn split_word(text: &str) -> Option<(&str, &str)> {
     let (word, rest) = text.trim_start().split_once(char::is_whitespace)?;
     Some((word, rest.trim()))
 }

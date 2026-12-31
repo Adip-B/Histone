@@ -1,5 +1,6 @@
 mod guard;
 mod modules;
+mod quit;
 
 use modules::now_playing::{self, NowPlaying};
 use modules::ports::{self, Ports};
@@ -40,6 +41,7 @@ pub fn run() {
             terminal::terminal_read,
             terminal::terminal_kill,
             terminal::terminal_at_prompt,
+            terminal::terminal_running,
             terminal::terminal_get_cwd,
             modules::git::terminal_git_branch,
             terminal::terminal_load_state,
@@ -57,6 +59,7 @@ pub fn run() {
             settings::settings_load,
             settings::settings_save,
             settings::settings_reset,
+            quit::quit,
         ])
         .on_page_load(|webview, page| {
             if page.event() == PageLoadEvent::Started {
@@ -75,6 +78,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Histone could not start")
         .run(|app, event| match event {
+            RunEvent::Ready => quit::start(app),
             RunEvent::Reopen { .. } => show_window(app),
             RunEvent::Exit => {
                 app.state::<Terminals>().shutdown();
@@ -85,7 +89,7 @@ pub fn run() {
         });
 }
 
-/// Brings the window back after a click on the Dock icon.
+/// Brings the window back, after a click on the Dock icon or for a question.
 fn show_window(app: &AppHandle) {
     let _ = app.show();
     if let Some(window) = app.get_webview_window("main") {

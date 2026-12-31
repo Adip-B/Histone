@@ -43,19 +43,25 @@ Buttons reach the app that played last, and Music and Spotify at any time. The f
 | ⌘1 to ⌘9, ⇧⌘[ and ⇧⌘] | Switch tabs |
 | ⌘K | Clear |
 | ⇧⌘H | History of this tab |
-| Double-click a tab | Rename it; an empty name gives the title back to the shell |
+| ⇧⌘R, or double-click a tab | Rename it; an empty name gives the title back to the shell |
+| ⇧⌘G | Put the tab in a new group |
+| Right-click a tab or a group | Everything else you can do with it |
 
 In the history, Return puts the first match on the prompt and ⌘Return runs it.
 
 Each tab keeps its last 2,000 lines. The first shell starts when the Terminal is opened, not when Histone is.
 
-Closing the window only hides Histone, so shells keep running. Quitting ends them.
+A group has a name, and its tabs sit side by side. Click the name to collapse the group; the tab in front stays visible. Closing a group asks first if something still runs in it.
+
+A tab shows the TCP port of a server that runs in it, such as `:3000`. A collapsed group shows the ports of the tabs it hides.
+
+Closing the window only hides Histone, so shells keep running. Quitting ends them. If something still runs in a tab, Histone asks before it quits, but not when you log out or turn off the Mac. macOS puts that question to the app's delegate, which Tauri leaves unanswered, so `src-tauri/src/quit.rs` adds the answer.
 
 ### Ports
 
 The Ports button opens a list of the ports that programs on this Mac have open, next to the terminals. Click one to see its details and what it writes to the macOS log. That log rarely contains what a server prints; for a server started in Histone, Jump to Tab leads there.
 
-The list is updated every 2.5 seconds while it is open and visible. While it is closed, the number on the button is updated when you open the Terminal, come back to the window, or start or end something in a tab. The log shows the latest 400 lines.
+The list is updated every 2.5 seconds while it is open and visible. While it is closed, the number on the button and the ports on the tabs are updated when you open the Terminal, come back to the window, start or end something in a tab, or when a tab prints a local address. The log shows the latest 400 lines.
 
 ✕ asks the program to stop (SIGTERM). With ⌥ held, it is forced to (SIGKILL). Histone makes sure first; Return and Escape cancel.
 
@@ -69,7 +75,7 @@ Everything is in `~/Library/Application Support/com.local.histone/terminal_state
 - `arrangements`: the sets saved under Workspaces.
 - `auto_restore`: whether the last session comes back on launch. On by default.
 
-Each tab is stored with its name, folder and latest 100 commands. What was on screen isn't stored, and programs aren't started again.
+Each tab is stored with its name, group, folder and latest 100 commands. What was on screen isn't stored, and programs aren't started again.
 
 Some things are left out of the history on purpose: input to running programs, `ssh` sessions and password prompts, and commands that start with a space.
 
@@ -107,7 +113,7 @@ The tests connect directly, even if macOS is set to use a proxy.
 
 At the bottom of the sidebar, or ⌘, from anywhere. Every change applies and is saved at once, in `~/Library/Application Support/com.local.histone/settings.json`. Unknown values in that file are replaced by the defaults, and a damaged file is moved to `settings.damaged.json`.
 
-- **Appearance:** theme, accent, density, a sidebar with icons only, album art as ASCII and album art in the accent's color. The small covers of other apps are tinted, but stay pictures.
+- **Appearance:** theme, accent, density, a sidebar with icons only, the Terminal's tabs down the side instead of across the top, album art as ASCII and album art in the accent's color. The small covers of other apps are tinted, but stay pictures.
 - **Sidebar & Modules:** what opens at launch, and the order and visibility of modules. Drag them or use the arrows. The last visible module can't be hidden.
 
 ## Look

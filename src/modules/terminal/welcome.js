@@ -7,6 +7,8 @@ const SHORTCUTS = [
   ['⌘T', 'New tab'],
   ['⌘W', 'Close tab'],
   ['⌘1-9', 'Go to tab'],
+  ['⇧⌘R', 'Rename tab'],
+  ['⇧⌘G', 'Group tab'],
   ['⌘K', 'Clear'],
   ['⇧⌘H', 'History'],
 ];

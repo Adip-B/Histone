@@ -28,6 +28,8 @@ pub struct AppSettings {
     accent_color: String,
     ui_density: String,
     compact_sidebar: bool,
+    /// The Terminal's tabs down the side instead of across the top.
+    vertical_tabs: bool,
     /// Album art drawn with characters, and in shades of the accent.
     ascii_artwork: bool,
     tint_artwork: bool,
@@ -43,6 +45,7 @@ impl Default for AppSettings {
             accent_color: ACCENTS[0].into(),
             ui_density: DENSITIES[0].into(),
             compact_sidebar: false,
+            vertical_tabs: false,
             ascii_artwork: false,
             tint_artwork: false,
             module_order: MODULES.map(Into::into).into(),
@@ -159,6 +162,7 @@ mod tests {
                 "accentColor": "graphite",
                 "uiDensity": "comfortable",
                 "compactSidebar": false,
+                "verticalTabs": false,
                 "asciiArtwork": false,
                 "tintArtwork": false,
                 "moduleOrder": ["now-playing", "terminal", "system", "network-probe"],
@@ -208,6 +212,7 @@ mod tests {
         let changed = parse(json!({
             "accentColor": "amber",
             "compactSidebar": true,
+            "verticalTabs": true,
             "moduleOrder": ["terminal", "now-playing"],
             "hiddenModules": ["system"],
             "defaultModule": "terminal",

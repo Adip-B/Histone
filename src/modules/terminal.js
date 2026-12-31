@@ -10,9 +10,11 @@
 import { createPortManager } from './ports.js';
 import { createCommandRecorder, screenOf } from './terminal/command-recorder.js';
 import { readColor, toHex } from './shared/colors.js';
-import { isConfirming } from './shared/confirm.js';
+import { confirm, isConfirming } from './shared/confirm.js';
 import { ICONS } from './shared/icons.js';
+import { closeMenu, openMenu } from './shared/menu.js';
 import { wind } from './shared/spool.js';
+import { add, freeName, groupsOf, membersOf, regroup } from './terminal/groups.js';
 import { createHistoryPopover, createWorkspacesPopover } from './terminal/popovers.js';
 import { createWelcome } from './terminal/welcome.js';
 
@@ -32,8 +34,14 @@ const WELCOME_LINES = 4;
 /** How long the status line stays lit after the last output. */
 const REST_MS = 400;
 
+/** How servers say where they are, as in "Server running at http://localhost:3000". */
+const ADDRESS = /(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\bport)\W{0,4}\d{2,5}\b/i;
+/** Programs named in a question. The rest is only counted. */
+const NAMED_PROGRAMS = 5;
+
 const TEMPLATE = `
   <div class="terminal-bar" data-tauri-drag-region="deep">
+    <h2 class="terminal-heading">Terminal</h2>
     <div class="terminal-tabs" data-ref="tabs" role="tablist" aria-label="Terminals"></div>
     <button class="terminal-button terminal-add" data-ref="add" type="button" aria-label="New tab" title="New tab (⌘T)">${ICONS.plus}</button>
   </div>
@@ -89,6 +97,7 @@ function unmount() {
   window.removeEventListener('keydown', onShortcut, true);
   window.removeEventListener('resize', fitActive);
   closePopovers();
+  closeMenu();
   portManager.pause();
   root.remove();
 }
@@ -113,10 +122,12 @@ function build() {
       const tab = tabs.find((candidate) => candidate.id === id);
       if (tab) activate(tab);
     },
-    countChanged(count) {
+    portsChanged(ports) {
+      const count = ports.length;
       refs.portsCount.textContent = count;
       refs.portsCount.hidden = !count;
       refs.portsButton.ariaLabel = `Ports, ${count} open`;
+      showPorts(ports);
     },
     toggled(isOpen) {
       refs.portsButton.ariaExpanded = String(isOpen);
@@ -133,8 +144,16 @@ function build() {
   };
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', repaint);
   document.addEventListener('settings:applied', repaint);
+  document.addEventListener('settings:applied', turnTabs);
+  turnTabs();
   window.addEventListener('beforeunload', () => saveSession({ now: true }));
   ready = prepare();
+}
+
+/** The style sheet does the rest. */
+function turnTabs() {
+  const isVertical = document.documentElement.hasAttribute('data-vertical-tabs');
+  refs.tabs.ariaOrientation = isVertical ? 'vertical' : 'horizontal';
 }
 
 async function prepare() {
@@ -142,6 +161,7 @@ async function prepare() {
     ...ENGINE.map(loadScript),
     listen('terminal:data', ({ payload }) => route(payload.id, receive)),
     listen('terminal:exit', ({ payload }) => route(payload.id, end)),
+    listen('terminal:quit', ({ payload }) => askToQuit(payload)),
     loadState(),
   ]);
   isReady = true;
@@ -174,11 +194,14 @@ async function start() {
 /* ------------------------------------------------------------------ Tabs */
 
 /** Opens a tab, as a saved one if given. */
-async function openTab({ title = '', cwd = '', history = [] } = {}, { show = true } = {}) {
+async function openTab(
+  { title = '', cwd = '', history = [], group = null } = {},
+  { show = true } = {},
+) {
   // Only the very first time. After that, the tab has to be there at once.
   if (!isReady) await ready;
-  const tab = createTab({ title, cwd, history });
-  tabs.push(tab);
+  const tab = createTab({ title, cwd, history, group });
+  add(tabs, tab);
   if (show) activate(tab);
   else render();
   scheduleSave();
@@ -213,7 +236,7 @@ async function openTab({ title = '', cwd = '', history = [] } = {}, { show = tru
   scheduleSave();
 }
 
-function createTab({ title, cwd, history }) {
+function createTab({ title, cwd, history, group }) {
   const pane = document.createElement('div');
   pane.className = 'terminal-pane';
   refs.panes.append(pane);
@@ -222,12 +245,12 @@ function createTab({ title, cwd, history }) {
   label.type = 'button';
   label.className = 'terminal-tab-label';
   label.role = 'tab';
-  const [number, text, mark] = ['number', 'title', 'mark'].map((part) => {
+  const [number, text, port, mark] = ['number', 'title', 'port', 'mark'].map((part) => {
     const element = document.createElement('span');
     element.className = `terminal-tab-${part}`;
     return element;
   });
-  label.append(number, text, mark);
+  label.append(number, text, port, mark);
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'terminal-button';
@@ -235,7 +258,6 @@ function createTab({ title, cwd, history }) {
   const header = document.createElement('div');
   header.className = 'terminal-tab';
   header.append(label, close);
-  refs.tabs.append(header);
 
   const term = new window.Terminal({
     cursorBlink: true,
@@ -260,6 +282,9 @@ function createTab({ title, cwd, history }) {
     shellTitle: 'Shell', // Set by the shell, shown when there is no name
     cwd, // As last seen
     branch: null, // Of that folder
+    group, // The group it belongs to, or null
+    ports: [], // Open ones of programs that were started in it
+    hasAddress: false, // Something printed one since the last Enter
     news: '', // "output" or "bell", since the tab was last in front
     wasShown: false,
     history: history.slice(-HISTORY_LIMIT), // Oldest first
@@ -278,11 +303,13 @@ function createTab({ title, cwd, history }) {
     label,
     number,
     text,
+    port,
     mark,
     close,
   };
   label.addEventListener('click', () => activate(tab));
-  label.addEventListener('dblclick', () => startRenaming(tab));
+  label.addEventListener('dblclick', () => renameTab(tab));
+  header.addEventListener('contextmenu', (event) => openTabMenu(event, tab));
   close.addEventListener('click', () => closeTab(tab));
   term.onData((data) => sendInput(tab, data));
   term.onResize(() => {
@@ -303,6 +330,7 @@ function createTab({ title, cwd, history }) {
 function activate(tab) {
   const changed = tab !== active;
   if (changed) closePopovers();
+  closeMenu();
   // It belongs to the tab it was shown with.
   if (changed && active && tab) welcome.dismiss();
   else if (tab) welcome.setHeading('');
@@ -334,27 +362,47 @@ function closeTab(tab) {
   tab.pane.remove();
   tab.header.remove();
   if (tab === active) activate(tabs[index] ?? tabs[index - 1] ?? null);
+  else render();
   scheduleSave();
   portManager.expectChange();
 }
 
-/** Turns the tab's title into a text field. An empty name gives it back to the shell. */
-function startRenaming(tab) {
-  if (tab.label.hidden) return;
+/* -------------------------------------------------------------- Renaming */
+
+/** An empty name gives the title back to the shell. */
+function renameTab(tab) {
+  if (tab !== active) activate(tab);
+  editName(tab.label, 'Tab name', titleOf(tab), (name) => {
+    tab.name = name;
+    renderLabel(tab);
+  });
+}
+
+function renameGroup(group) {
+  editName(group.chip, 'Group name', group.name, (name) => {
+    group.name = name || group.name;
+    renderGroup(group);
+  });
+}
+
+/** Puts a text field in the place of `label`. `keep` gets the new name, if there is one. */
+function editName(label, title, name, keep) {
+  if (label.hidden) return;
   const field = document.createElement('input');
   field.className = 'terminal-rename';
-  field.ariaLabel = 'Tab name';
+  field.ariaLabel = title;
+  field.maxLength = 60;
   field.spellcheck = false;
-  field.value = titleOf(tab);
+  field.value = name;
 
   let done = false;
-  const stop = (keep) => {
+  const stop = (isWanted) => {
     if (done) return;
     done = true;
-    if (keep && field.value !== titleOf(tab)) tab.name = field.value.trim();
     field.remove();
-    tab.label.hidden = false;
-    renderLabel(tab);
+    label.hidden = false;
+    if (!isWanted || field.value === name) return;
+    keep(field.value.trim());
     scheduleSave();
   };
   field.addEventListener('blur', () => {
@@ -365,12 +413,177 @@ function startRenaming(tab) {
     if (event.key !== 'Enter' && event.key !== 'Escape') return;
     event.preventDefault();
     stop(event.key === 'Enter');
-    tab.term.focus();
+    active?.term.focus();
   });
-  tab.label.hidden = true;
-  tab.header.prepend(field);
+  label.hidden = true;
+  label.before(field);
+  field.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   field.focus();
   field.select();
+}
+
+/* ---------------------------------------------------------------- Groups */
+
+function createGroup({ name, collapsed = false }) {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'terminal-group-label';
+  const [text, count, port, mark] = ['name', 'count', 'port', 'mark'].map((part) => {
+    const element = document.createElement('span');
+    element.className = `terminal-${part === 'port' || part === 'mark' ? 'tab' : 'group'}-${part}`;
+    return element;
+  });
+  chip.innerHTML = ICONS.down;
+  chip.append(text, count, port, mark);
+  const header = document.createElement('div');
+  header.className = 'terminal-group';
+  header.append(chip);
+
+  const group = { name, collapsed, header, chip, text, count, port, mark };
+  chip.addEventListener('click', () => toggleGroup(group));
+  chip.addEventListener('contextmenu', (event) => openGroupMenu(event, group));
+  return group;
+}
+
+/** While a group is collapsed, only its tab in front is left to see. */
+function toggleGroup(group) {
+  group.collapsed = !group.collapsed;
+  render();
+  scheduleSave();
+  active?.term.focus();
+}
+
+function startGroup(tab) {
+  const group = createGroup({ name: freeName(tabs) });
+  moveTo(tab, group);
+  renameGroup(group);
+}
+
+function moveTo(tab, group) {
+  regroup(tabs, tab, group);
+  render();
+  scheduleSave();
+  active?.term.focus();
+}
+
+async function closeGroup(group) {
+  const members = membersOf(tabs, group);
+  const running = (await invoke('terminal_running')).filter(({ id }) =>
+    members.some((tab) => tab.id === id),
+  );
+  if (running.length) {
+    const question = confirm({
+      title: `Close ${group.name}?`,
+      text: `This stops what is still running in it:\n\n${listPrograms(running)}`,
+      action: 'Close Group',
+    });
+    if (!(await question.answer)) return;
+  }
+  members.forEach(closeTab);
+}
+
+/* ----------------------------------------------------------------- Menus */
+
+const focusShell = () => active?.term.focus();
+
+function openTabMenu(event, tab) {
+  // The text field has a menu of its own, with Paste.
+  if (tab.label.hidden) return;
+  const others = groupsOf(tabs).filter((group) => group !== tab.group);
+  openMenu(event, {
+    label: titleOf(tab),
+    onClose: focusShell,
+    items: [
+      { label: 'Rename', keys: '⇧⌘R', run: () => renameTab(tab) },
+      null,
+      { label: 'New group', keys: '⇧⌘G', run: () => startGroup(tab) },
+      ...others.map((group) => ({ label: `Add to ${group.name}`, run: () => moveTo(tab, group) })),
+      ...(tab.group
+        ? [{ label: `Remove from ${tab.group.name}`, run: () => moveTo(tab, null) }]
+        : []),
+      null,
+      { label: 'Close', keys: '⌘W', run: () => closeTab(tab) },
+    ],
+  });
+}
+
+function openGroupMenu(event, group) {
+  openMenu(event, {
+    label: group.name,
+    onClose: focusShell,
+    items: [
+      { label: 'Rename', run: () => renameGroup(group) },
+      { label: group.collapsed ? 'Expand' : 'Collapse', run: () => toggleGroup(group) },
+      { label: 'New tab in group', run: () => openTab({ group }) },
+      null,
+      {
+        label: 'Ungroup',
+        run() {
+          for (const tab of membersOf(tabs, group)) tab.group = null;
+          render();
+          scheduleSave();
+        },
+      },
+      { label: 'Close group', isDanger: true, run: () => closeGroup(group) },
+    ],
+  });
+}
+
+/* ------------------------------------------------------ Running programs */
+
+/** macOS wants to quit, but these programs would end with it. */
+async function askToQuit(running) {
+  if (isConfirming()) return;
+  const question = confirm({
+    title: 'Quit Histone?',
+    text: `This stops what is still running in the Terminal:\n\n${listPrograms(running)}`,
+    action: 'Quit',
+  });
+  if (await question.answer) invoke('quit');
+}
+
+function listPrograms(running) {
+  const lines = running.slice(0, NAMED_PROGRAMS).map(({ id, command }) => {
+    const { name, ports } = tabs.find((tab) => tab.id === id) ?? {};
+    return [name && `${name}: `, command, ports?.length && ` (${portsText(ports)})`]
+      .filter(Boolean)
+      .join('');
+  });
+  if (running.length > lines.length) lines.push(`and ${running.length - lines.length} more`);
+  return lines.join('\n');
+}
+
+/** Marks the tabs whose programs wait for connections. */
+function showPorts(ports) {
+  const before = tabs.map((tab) => tab.ports).join();
+  for (const tab of tabs) {
+    const own = ports.filter(
+      ({ protocol, terminalTabId }) => protocol === 'TCP' && terminalTabId === tab.id && tab.id !== null,
+    );
+    tab.ports = [...new Set(own.map(({ port }) => port))].sort((a, b) => a - b);
+    renderLabel(tab);
+  }
+  groupsOf(tabs).forEach(renderGroup);
+  if (tabs.map((tab) => tab.ports).join() !== before) showActive();
+}
+
+function portsText(ports) {
+  return ports.map((port) => `:${port}`).join(', ');
+}
+
+/** Output can be the first sign of a server that has started or stopped. */
+function watchForServers(tab, text) {
+  if (!tab.ports.length) {
+    if (tab.hasAddress || !ADDRESS.test(text)) return;
+    tab.hasAddress = true;
+    portManager.expectChange();
+    return;
+  }
+  clearTimeout(tab.doubt);
+  tab.doubt = setTimeout(async () => {
+    if (tab.id === null) return;
+    if (await invoke('terminal_at_prompt', { id: tab.id })) portManager.expectChange();
+  }, REST_MS);
 }
 
 /* ---------------------------------------------------------------- Events */
@@ -403,6 +616,7 @@ async function draw(tab) {
     if (!text) continue;
     await new Promise((resolve) => tab.term.write(text, resolve));
     announce(tab, 'output', text);
+    watchForServers(tab, text);
   }
 }
 
@@ -413,6 +627,7 @@ function announce(tab, news, text = '') {
     if (!tab.wasShown || tab.news === 'bell') return;
     tab.news = news;
     renderLabel(tab);
+    if (tab.group) renderGroup(tab.group);
     return;
   }
   if (!text) return;
@@ -431,6 +646,7 @@ async function end(tab) {
 function finish(tab, message) {
   tab.id = null;
   tab.ended = true;
+  tab.ports = [];
   // Dim text, then a hidden cursor.
   tab.term.write(`\r\n\x1b[0;2m[${message}]\x1b[0m\x1b[?25l`);
   render();
@@ -456,7 +672,10 @@ async function sendInput(tab, data) {
       await invoke('terminal_write', { id, data: input });
       if (commands.length) remember(tab, commands);
       // Enter, Ctrl+C and Ctrl+D start and end programs.
-      if (/[\r\x03\x04]/.test(input)) portManager.expectChange();
+      if (/[\r\x03\x04]/.test(input)) {
+        tab.hasAddress = false;
+        portManager.expectChange();
+      }
     } catch (error) {
       // The shell went away in the meantime.
       console.error(error);
@@ -528,9 +747,16 @@ async function loadState() {
 }
 
 function describeTabs() {
+  const groups = groupsOf(tabs);
   return {
     activeIndex: Math.max(0, tabs.indexOf(active)),
-    tabs: tabs.map(({ name, cwd, history }) => ({ title: name, cwd, history })),
+    tabs: tabs.map(({ name, cwd, history, group }) => ({
+      title: name,
+      cwd,
+      history,
+      group: group && groups.indexOf(group),
+    })),
+    groups: groups.map(({ name, collapsed }) => ({ name, collapsed })),
   };
 }
 
@@ -571,8 +797,11 @@ async function saveSession({ now = false, autoRestore = null } = {}) {
 }
 
 /** Opens an arrangement's tabs next to the open ones. */
-function openArrangement({ tabs: saved, active_index: index }) {
-  saved.forEach((tab, position) => openTab(tab, { show: position === index }));
+function openArrangement({ tabs: saved, groups: savedGroups, active_index: index }) {
+  const groups = savedGroups.map(createGroup);
+  saved.forEach((tab, position) => {
+    openTab({ ...tab, group: groups[tab.group] ?? null }, { show: position === index });
+  });
 }
 
 /** Swaps the open tabs for an arrangement's, but keeps those that are busy. */
@@ -653,6 +882,7 @@ function afterLayout() {
 
 function render() {
   if (!root) return;
+  arrange();
   tabs.forEach((tab, index) => {
     // The key that brings it to the front, together with ⌘.
     tab.number.textContent = index < 9 ? index + 1 : '';
@@ -660,10 +890,30 @@ function render() {
     tab.label.ariaSelected = String(tab === active);
     tab.header.classList.toggle('is-active', tab === active);
     tab.header.classList.toggle('is-ended', tab.ended);
+    tab.header.classList.toggle('is-grouped', Boolean(tab.group));
+    tab.header.classList.toggle('is-last', tabs[index + 1]?.group !== tab.group);
+    tab.header.hidden = Boolean(tab.group?.collapsed) && tab !== active;
     renderLabel(tab);
   });
-  active?.header.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  groupsOf(tabs).forEach(renderGroup);
+  showActive();
   renderStatus();
+}
+
+/** There may be more tabs than fit. */
+function showActive() {
+  active?.header.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+/** Puts the tabs in order, each group behind its name. */
+function arrange() {
+  const strip = tabs.flatMap(({ group, header }, index) =>
+    group && group !== tabs[index - 1]?.group ? [group.header, header] : [header],
+  );
+  const { children } = refs.tabs;
+  // Moving an element takes the focus from it, so only if something changed.
+  if (strip.length === children.length && strip.every((element, at) => element === children[at])) return;
+  refs.tabs.replaceChildren(...strip);
 }
 
 function titleOf(tab) {
@@ -676,9 +926,33 @@ function renderLabel(tab) {
   const title = titleOf(tab);
   tab.text.textContent = title;
   tab.mark.className = `terminal-tab-mark ${tab.news && `is-${tab.news}`}`;
-  tab.label.title = title;
-  tab.label.ariaLabel = `${title}${tab.ended ? ', ended' : (NEWS[tab.news] ?? '')}`;
+  const listening = renderPorts(tab.port, tab.ports);
+  tab.label.title = title + listening;
+  tab.label.ariaLabel = `${title}${listening}${tab.ended ? ', ended' : (NEWS[tab.news] ?? '')}`;
   tab.close.ariaLabel = `Close ${title}`;
+}
+
+/** Fills the tag with the first port. Gives back all of them, in words. */
+function renderPorts(tag, ports) {
+  tag.textContent = ports.length > 1 ? `:${ports[0]} +${ports.length - 1}` : portsText(ports);
+  tag.hidden = !ports.length;
+  if (!ports.length) return '';
+  return `, open ${ports.length === 1 ? 'port' : 'ports'} ${ports.join(', ')}`;
+}
+
+/** Collapsed, it also speaks for the tabs that can't be seen. */
+function renderGroup(group) {
+  const members = membersOf(tabs, group);
+  const unseen = group.collapsed ? members.filter((tab) => tab !== active) : [];
+  const news = ['bell', 'output'].find((kind) => unseen.some((tab) => tab.news === kind)) ?? '';
+  group.text.textContent = group.name;
+  group.count.textContent = members.length;
+  group.count.hidden = !group.collapsed;
+  group.mark.className = `terminal-tab-mark ${news && `is-${news}`}`;
+  const listening = renderPorts(group.port, unseen.flatMap((tab) => tab.ports));
+  group.chip.ariaExpanded = String(!group.collapsed);
+  group.chip.title = `${group.collapsed ? 'Expand' : 'Collapse'} ${group.name}`;
+  group.chip.ariaLabel = `${group.name}, ${members.length} ${members.length === 1 ? 'tab' : 'tabs'}${listening}${NEWS[news] ?? ''}`;
 }
 
 function renderStatus() {
@@ -712,6 +986,8 @@ function shortcutFor({ key, code, shiftKey }) {
     if (code === 'BracketLeft') return () => step(-1);
     if (code === 'BracketRight') return () => step(1);
     if (key.toLowerCase() === 'h') return historyPopover.toggle;
+    if (key.toLowerCase() === 'r') return active && (() => renameTab(active));
+    if (key.toLowerCase() === 'g') return active && (() => startGroup(active));
     return null;
   }
   if (key === 't') return () => openTab();
@@ -729,7 +1005,9 @@ function onShortcut(event) {
   if (!action) return;
   event.preventDefault();
   event.stopPropagation();
-  if (!event.repeat && !isConfirming()) action();
+  if (event.repeat || isConfirming()) return;
+  closeMenu();
+  action();
 }
 
 function step(by) {

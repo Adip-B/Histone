@@ -62,6 +62,7 @@ const TEMPLATE = `
       </div>
       ${segments('uiDensity', 'Interface density')}
       ${checkbox('compactSidebar', 'Compact sidebar')}
+      ${checkbox('verticalTabs', 'Vertical terminal tabs')}
       ${checkbox('asciiArtwork', 'Album art as ASCII')}
       ${checkbox('tintArtwork', 'Tint album art with the accent color')}
     </section>

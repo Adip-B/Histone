@@ -1036,14 +1036,23 @@ button.lyrics-line:hover {
   display: flex;
   min-width: 0;
   overflow-x: auto;
+}
+
+:root:not([data-vertical-tabs]) .terminal-tabs {
   scrollbar-width: none;
 }
 
-.terminal-tabs::-webkit-scrollbar {
+:root:not([data-vertical-tabs]) .terminal-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* Only above vertical tabs. */
+.terminal-heading {
   display: none;
 }
 
 .terminal-tab {
+  position: relative;
   flex: 0 1 190px;
   display: flex;
   align-items: center;
@@ -1095,6 +1104,88 @@ button.lyrics-line:hover {
   text-decoration: line-through;
 }
 
+/* The port of a server that runs in the tab. */
+.terminal-tab-port {
+  flex: none;
+  color: var(--good);
+  font-weight: 600;
+}
+
+.terminal-tab:has(.terminal-tab-port:not([hidden])) {
+  min-width: 144px;
+}
+
+/* A line runs over the name of a group and all of its tabs. */
+.terminal-group {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 32px;
+}
+
+:is(.terminal-group, .terminal-tab.is-grouped)::before {
+  content: '';
+  position: absolute;
+  inset: -1px -1px auto;
+  height: 2px;
+  background: var(--line);
+}
+
+/* Has no border to sit on. */
+.terminal-group::before {
+  top: 0;
+}
+
+.terminal-tab.is-grouped.is-active::before {
+  background: var(--accent);
+}
+
+.terminal-tab:not(.is-grouped) + .terminal-group,
+.terminal-tab.is-last + :is(.terminal-group, .terminal-tab) {
+  margin-left: 6px;
+}
+
+.terminal-group-label {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  min-width: 0;
+  height: 22px;
+  padding: 0 1ch 0 4px;
+  color: var(--text-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.terminal-group-label:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.terminal-group-label .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-right: -0.25ch;
+  color: var(--text-3);
+}
+
+.terminal-group-label[aria-expanded='false'] .icon {
+  transform: rotate(-90deg);
+}
+
+.terminal-group-name {
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.terminal-group-count {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
 /* Something happened in a tab that isn't in front. */
 .terminal-tab-mark {
   flex: none;
@@ -1126,6 +1217,11 @@ button.lyrics-line:hover {
   -webkit-user-select: text;
 }
 
+.terminal-group .terminal-rename {
+  flex: none;
+  width: 16ch;
+}
+
 .terminal-add {
   margin-bottom: 4px;
 }
@@ -1138,6 +1234,7 @@ button.lyrics-line:hover {
 }
 
 .terminal-panes {
+  container: panes / inline-size;
   position: relative;
   flex: 1;
   min-width: 0;
@@ -1173,6 +1270,132 @@ button.lyrics-line:hover {
 .terminal-pane .xterm .xterm-viewport {
   overflow: hidden;
   background: none;
+}
+
+/* Vertical tabs, as chosen in Settings: a column between the sidebar and the
+   terminal. The line beside it stops where the open tab is. */
+:root[data-vertical-tabs] {
+  .terminal {
+    --tabs: 196px;
+    display: grid;
+    grid-template: minmax(0, 1fr) auto / var(--tabs) minmax(0, 1fr);
+  }
+
+  .terminal-bar {
+    display: grid;
+    grid-template: var(--titlebar) minmax(0, 1fr) / minmax(0, 1fr) auto;
+    align-items: center;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    background: var(--rule) 100% 0 / 1px 100% no-repeat;
+  }
+
+  .terminal-heading {
+    display: block;
+    padding-left: 14px;
+    font-size: var(--size-lead);
+    font-weight: 700;
+  }
+
+  .terminal-add {
+    grid-area: 1 / 2;
+    margin: 0 var(--space-2) 0 0;
+  }
+
+  .terminal-tabs {
+    grid-area: 2 / 1 / auto / span 2;
+    align-self: stretch;
+    flex-direction: column;
+    overflow: hidden auto;
+  }
+
+  .terminal-line {
+    grid-column: 1 / -1;
+  }
+
+  .terminal-tab {
+    flex: none;
+    min-width: 0;
+    height: calc(var(--row) + 2px);
+    border-style: solid;
+    border-width: 1px 0;
+  }
+
+  .terminal-tab:not(.is-active) {
+    border-color: transparent;
+  }
+
+  /* In line with the heading. */
+  .terminal-tab:not(.is-grouped) .terminal-tab-label {
+    margin-left: 4px;
+  }
+
+  .terminal-tab:not(.is-grouped) .terminal-rename {
+    margin-left: 14px;
+  }
+
+  /* Also where there is no key for it. */
+  .terminal-tab-number {
+    min-width: 1ch;
+  }
+
+  .terminal-tab:not(.is-active):hover {
+    /* Leaves the line beside it alone. */
+    background: linear-gradient(var(--hover), var(--hover)) 0 0 / calc(100% - 1px) 100% no-repeat;
+  }
+
+  .terminal-group {
+    height: calc(var(--row) + 2px);
+    padding-right: 1px;
+  }
+
+  .terminal-group-label {
+    flex: 1;
+    height: 100%;
+    padding-left: 12px;
+  }
+
+  .terminal-group-name {
+    max-width: none;
+  }
+
+  .terminal-group .terminal-rename {
+    flex: 1;
+    width: auto;
+  }
+
+  .terminal-group::before {
+    content: none;
+  }
+
+  .terminal-tab.is-active::before {
+    content: '';
+    position: absolute;
+    inset: -1px auto -1px 0;
+    width: 2px;
+    background: var(--accent);
+  }
+
+  /* The tabs of a group hang on a line below its name. */
+  .terminal-tab.is-grouped {
+    padding-left: 18px;
+  }
+
+  .terminal-tab.is-grouped::before {
+    inset: -1px auto -1px 18px;
+    width: 1px;
+    height: auto;
+  }
+
+  .terminal-tab.is-grouped.is-active::before {
+    width: 2px;
+  }
+
+  .terminal-tab:not(.is-grouped) + .terminal-group,
+  .terminal-tab.is-last + :is(.terminal-group, .terminal-tab) {
+    margin: 4px 0 0;
+  }
 }
 
 /* Below the prompt, and out of the way of the pointer. */
@@ -1212,8 +1435,16 @@ button.lyrics-line:hover {
   color: var(--text-2);
 }
 
+/* Room for the shortcuts only. */
+@container panes (width < 430px) {
+  .welcome .spool {
+    display: none;
+  }
+}
+
 .welcome dd {
   margin: 0;
+  white-space: nowrap;
   color: var(--text-3);
 }
 
@@ -1495,6 +1726,23 @@ button.lyrics-line:hover {
     inset: 0;
     width: auto;
     background: var(--term-background);
+  }
+}
+
+/* Vertical tabs need some of the room too. */
+@container stage (width < 780px) {
+  :root[data-vertical-tabs] .ports {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    width: auto;
+    background: var(--term-background);
+  }
+}
+
+@container stage (width < 640px) {
+  :root[data-vertical-tabs] .terminal {
+    --tabs: 156px;
   }
 }
 
@@ -2185,6 +2433,8 @@ button.lyrics-line:hover {
 
 .confirm p {
   margin-top: var(--space-2);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
   color: var(--text-2);
 }
 
@@ -2205,6 +2455,62 @@ button.lyrics-line:hover {
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-4);
+}
+
+/* ------------------------------------------------------------------ Menu */
+
+.menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 26ch;
+  max-width: 44ch;
+  padding: 4px;
+  border: 1px solid var(--line);
+  background: var(--popover);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.22);
+}
+
+.menu:focus {
+  outline: 0;
+}
+
+.menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3ch;
+  width: 100%;
+  height: var(--row);
+  padding: 0 1ch;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.menu button:focus {
+  outline: 0;
+  background: var(--selected);
+}
+
+.menu span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menu kbd {
+  flex: none;
+  color: var(--text-3);
+  font: inherit;
+}
+
+.menu .is-danger {
+  color: var(--danger);
+}
+
+.menu hr {
+  height: 1px;
+  margin: 4px 0;
+  border: 0;
+  background: var(--edge);
 }
 
 /* -------------------------------------------------------------- Popovers */
