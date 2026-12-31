@@ -1,4 +1,4 @@
-# Started by Histone in place of your own .zshenv, for a tab that has a history.
+# Started by Histone in place of your own .zshenv.
 # Gives ZDOTDIR back first, so that zsh finds your own files from here on.
 if [[ -n ${HISTONE_ZDOTDIR-} ]]; then
   export ZDOTDIR=$HISTONE_ZDOTDIR
@@ -19,5 +19,14 @@ _histone_remember() {
   unfunction _histone_remember
 }
 [[ -o interactive && -r $_histone_history ]] && precmd_functions+=(_histone_remember)
+
+# Tells Histone where a prompt begins and when a command starts, with the marks that
+# many terminals know. So a tab that comes back doesn't show its last prompt twice.
+_histone_prompt() { builtin printf '\e]133;A\a' }
+_histone_command() { builtin printf '\e]133;C\a' }
+if [[ -o interactive ]]; then
+  precmd_functions+=(_histone_prompt)
+  preexec_functions+=(_histone_command)
+fi
 
 [[ -r ${ZDOTDIR-$HOME}/.zshenv ]] && source ${ZDOTDIR-$HOME}/.zshenv

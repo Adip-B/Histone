@@ -30,6 +30,14 @@ test('Ctrl+C and Ctrl+U start over', () => {
   assert.deepEqual(record([...'rm x', '\x15', ...'ls', '\r']), ['ls']);
 });
 
+test('a command that is entered again takes the place of an edited line', () => {
+  const again = ['\x05\x15', '\x1b[200~npm start\x1b[201~', '\r'];
+  assert.deepEqual(record([...'rm x', '\x1b[D', ...again], { shown: 'rm x' }), ['npm start']);
+  assert.deepEqual(record(['\x1b[A', again.join('')], { shown: 'rm x' }), ['npm start']);
+  // Ctrl+U alone may leave the rest of the line there.
+  assert.deepEqual(record([...'rm x', '\x1b[D', '\x15', '\r'], { shown: 'x' }), ['x']);
+});
+
 test('skips empty lines and commands that start with a space', () => {
   assert.deepEqual(record(['\r', ' ', ' ', '\r', ...' secret', '\r']), []);
 });

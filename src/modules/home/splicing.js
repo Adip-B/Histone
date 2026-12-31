@@ -110,7 +110,7 @@ function drawPiece(stage, place, length, letterAt, owner, radius) {
   let last = place(-step);
   for (let along = 0; along <= length; along += step) {
     const point = place(along);
-    stage.ring(point, toLength(add(point, last, -1)), radius, (at, light) => stage.put(at, light, owner));
+    stage.ring(point, toLength(add(point, last, -1)), radius, owner);
     last = point;
   }
   for (let index = 0; (index + 0.5) * RISE < length; index += 1) {

@@ -23,7 +23,8 @@ import { createSettings } from './modules/settings.js';
 import { tidy, visibleModules } from './modules/shared/arrangement.js';
 import { decode } from './modules/shared/ascii.js';
 import { isConfirming } from './modules/shared/confirm.js';
-import { createSpool, onWind } from './modules/shared/spool.js';
+import { createLogo } from './modules/shared/logo.js';
+import { NORMAL } from './modules/shared/zoom.js';
 import { system } from './modules/system.js';
 import { terminal } from './modules/terminal.js';
 
@@ -36,7 +37,7 @@ const home = createHome({
 });
 const MODULES = [home, nowPlaying, terminal, system, networkProbe];
 
-const spoolBox = document.getElementById('brand-spool');
+const logoBox = document.getElementById('brand-logo');
 const list = document.getElementById('module-list');
 const footer = document.getElementById('sidebar-footer');
 const stage = document.querySelector('.stage');
@@ -54,22 +55,14 @@ const settingsPage = createSettings({
 
 const buttons = new Map([...MODULES, settingsPage].map((module) => [module.id, navButton(module)]));
 
-/* ----------------------------------------------------------------- Spool */
+/* ------------------------------------------------------------------ Logo */
 
-// The app's icon. It turns a little when something happens in a module.
-const spool = createSpool({ width: 40, height: 40, columns: 40 });
-
-function startSpool() {
-  spoolBox.append(spool.element);
-  spool.draw();
-  spool.spin(2);
-  spoolBox.addEventListener('pointerenter', () => spool.spin(1.6));
-  onWind(({ text, push }) => {
-    spool.feed(text);
-    spool.spin(push);
-  });
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', spool.repaint);
-  document.addEventListener('settings:applied', spool.repaint);
+function showLogo() {
+  const logo = createLogo({ size: 28, columns: 28, colors: 'logo' });
+  logoBox.append(logo.element);
+  logo.draw();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', logo.repaint);
+  document.addEventListener('settings:applied', logo.repaint);
 }
 
 /* --------------------------------------------------------------- Sidebar */
@@ -130,6 +123,7 @@ export function applySettings(newSettings) {
   dataset.theme = settings.theme ?? 'auto';
   dataset.accent = settings.accentColor ?? 'graphite';
   dataset.density = settings.uiDensity ?? 'comfortable';
+  dataset.terminalZoom = settings.terminalZoom ?? NORMAL;
   document.body.classList.toggle('sidebar-compact', Boolean(settings.compactSidebar));
   root.toggleAttribute('data-vertical-tabs', Boolean(settings.verticalTabs));
   root.toggleAttribute('data-ascii-artwork', Boolean(settings.asciiArtwork));
@@ -149,7 +143,7 @@ async function start() {
     console.error('Could not load the settings:', error);
   }
   applySettings(saved);
-  startSpool();
+  showLogo();
   show(MODULES.find(({ id }) => id === settings.defaultModule));
 }
 

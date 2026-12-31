@@ -57,7 +57,7 @@ export function createHome({ others, open }) {
       picture,
       stops: [
         ...modules.map((module, index) => module.glance(rows[index].show)),
-        picture.stop,
+        picture.close,
         () => sizes.disconnect(),
         () => theme.removeEventListener('change', picture.repaint),
         () => document.removeEventListener('visibilitychange', onVisibility),

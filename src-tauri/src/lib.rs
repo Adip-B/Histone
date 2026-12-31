@@ -1,13 +1,15 @@
 mod guard;
 mod modules;
+mod objc;
 mod quit;
+mod window;
 
-use modules::now_playing::{self, NowPlaying};
+use modules::now_playing::{self, NowPlaying, Watch};
 use modules::ports::{self, Ports};
 use modules::settings::{self, Settings};
 use modules::system::{self, Monitor};
 use modules::terminal::{self, Terminals};
-use modules::{audio_output, lyrics, network_probe};
+use modules::{audio_output, links, lyrics, network_probe};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
@@ -20,6 +22,7 @@ pub fn run() {
         .manage(Settings::default())
         .setup(|app| {
             settings::start(app.handle(), &app.state());
+            window::start(app);
             now_playing::start(app.handle());
             audio_output::start(app.handle());
             Ok(())
@@ -28,12 +31,14 @@ pub fn run() {
             now_playing::get_now_playing,
             now_playing::get_artwork,
             now_playing::get_media_bridge_status,
+            now_playing::now_playing_watch,
             now_playing::media_command,
             now_playing::media_seek,
             now_playing::media_dismiss,
             now_playing::media_open_app,
             audio_output::audio_outputs,
             audio_output::audio_set_output,
+            links::open_link,
             lyrics::lyrics_find,
             terminal::terminal_spawn,
             terminal::terminal_write,
@@ -48,6 +53,8 @@ pub fn run() {
             terminal::terminal_save_arrangement,
             terminal::terminal_delete_arrangement,
             terminal::terminal_save_last_session,
+            terminal::terminal_save_screen,
+            terminal::terminal_load_screen,
             ports::ports_list,
             ports::ports_kill,
             ports::ports_stream_logs,
@@ -65,6 +72,7 @@ pub fn run() {
             if page.event() == PageLoadEvent::Started {
                 webview.state::<Terminals>().shutdown();
                 webview.state::<Ports>().shutdown();
+                webview.state::<NowPlaying>().watch(Watch::None);
             }
         })
         .on_window_event(|window, event| {

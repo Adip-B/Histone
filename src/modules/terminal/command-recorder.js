@@ -12,6 +12,7 @@ const TOKENS =
 const REPLY = /^\x1b(?:\[[?>]?[\d;]*[cnR]|\[[IO]|[\]P][\s\S]*)$/;
 
 const CTRL_C = '\x03';
+const CTRL_E = '\x05';
 const CTRL_G = '\x07';
 const CTRL_L = '\x0c';
 const CTRL_U = '\x15';
@@ -45,7 +46,10 @@ export function createCommandRecorder(screen) {
     /** Keys pressed at the shell's prompt. Returns the commands they entered. */
     type(data) {
       const commands = [];
+      let before = '';
       for (const [token, pasted] of data.matchAll(TOKENS)) {
+        const previous = before;
+        before = token;
         if (token === CTRL_C || token === CTRL_G) {
           reset();
           continue;
@@ -63,7 +67,11 @@ export function createCommandRecorder(screen) {
         }
         if (pasted !== undefined) text += pasted.replace(/\r\n?/g, '\n');
         else if (BACKSPACE.includes(token)) text = [...text].slice(0, -1).join('');
-        else if (token === CTRL_U) text = '';
+        else if (token === CTRL_U) {
+          text = '';
+          // From the end of the line, it leaves nothing in any shell.
+          if (previous === CTRL_E) edited = false;
+        }
         else if (token === CTRL_L) screen.forget();
         else if (token >= ' ') text += token;
         else edited = true;

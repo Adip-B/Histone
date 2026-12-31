@@ -2,12 +2,12 @@
 
 /**
  * Asks in a window of its own that blocks the rest of the app. Return and Escape
- * cancel, so nothing happens by accident. Gives back
+ * cancel, so nothing happens by accident. `isDanger` makes the button red. Gives back
  *
  *   answer  a promise: true for `action`, false for anything else
  *   cancel  () => void, for when the question no longer applies
  */
-export function confirm({ title, text, action }) {
+export function confirm({ title, text, action, isDanger = true }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'confirm';
   dialog.setAttribute('role', 'alertdialog');
@@ -19,7 +19,7 @@ export function confirm({ title, text, action }) {
       <p id="confirm-text"></p>
       <div class="confirm-buttons">
         <button class="text-button" type="button" autofocus>Cancel</button>
-        <button class="text-button is-danger" type="button"></button>
+        <button class="text-button" type="button"></button>
       </div>
     </div>
   `;
@@ -27,6 +27,7 @@ export function confirm({ title, text, action }) {
   dialog.querySelector('h2').textContent = title;
   dialog.querySelector('p').textContent = text;
   act.textContent = action;
+  act.classList.toggle('is-danger', isDanger);
 
   const { promise: answer, resolve } = Promise.withResolvers();
   const finish = (isSure) => {

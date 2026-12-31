@@ -3,10 +3,11 @@
 //
 // Everything is in units that each scene chooses, with x to the right, y up and z toward
 // the viewer. Every character remembers how near its thing is, so whatever is in front
-// covers the rest. Only characters that have changed are painted.
+// covers the rest. The graphics chip puts the characters on the screen, all in one go.
 
 import { readColor } from '../shared/colors.js';
-import { TURN, across, clamp, cross, dot, rotation, toLength } from './space.js';
+import { createPrinter } from './printer.js';
+import { TURN, across, clamp, dot, rotation, toLength } from './space.js';
 
 const FONT = 'ui-monospace, Menlo, monospace';
 const CELL = { width: 5, height: 9, font: 8.4 };
@@ -25,6 +26,15 @@ export const [STRAND, TWIN, COPY, BODY, BODY_2, FAINT, LABEL] = [0, 1, 2, 3, 4, 
 /** Half as wide as a base. */
 const PLANK = 0.075;
 
+/** Cosine and sine from one side of a tube to the other, by the number of steps. */
+const halfTurns = [];
+function halfTurn(steps) {
+  return (halfTurns[steps] ??= Float64Array.from({ length: 2 * steps + 2 }, (_, index) => {
+    const angle = ((index >> 1) / steps - 0.5) * Math.PI;
+    return index % 2 ? Math.sin(angle) : Math.cos(angle);
+  }));
+}
+
 /** The higher, the less the balls of a lump melt into each other. */
 const MELT = 4.2;
 
@@ -32,7 +42,7 @@ export function createStage() {
   const element = document.createElement('canvas');
   element.className = 'home-picture';
   element.ariaHidden = 'true';
-  const context = element.getContext('2d');
+  const printer = createPrinter(element);
 
   let room = null; // What there is: { width, height, above, below }
   let size = null; // { columns, lines, scale, free: [line, line], middle: [column, line] }
@@ -41,6 +51,7 @@ export function createStage() {
   let shown; // The same, as they are on the canvas
   let order; // When each character changes to the next scene, from 0 to 1
   let atlas = null;
+  let isPrinted = false; // Whether the canvas shows what is in `shown`
   let fade = 1;
 
   let turn; // From the scene's directions to the viewer's
@@ -83,6 +94,7 @@ export function createStage() {
     order = Float32Array.from(cells, (_, at) => 0.65 * ((at % columns) / columns) + 0.35 * Math.random());
     element.width = columns * cell[0];
     element.height = lines * cell[1];
+    isPrinted = false;
     element.style.width = `${element.width / ratio}px`;
     element.style.height = `${element.height / ratio}px`;
     if (atlas?.ratio !== ratio) atlas = null;
@@ -92,7 +104,7 @@ export function createStage() {
   function repaint() {
     atlas = null;
     shown.fill(0);
-    context.clearRect(0, 0, element.width, element.height);
+    isPrinted = false;
   }
 
   /* ----------------------------------------------------------- Characters */
@@ -139,20 +151,41 @@ export function createStage() {
 
   /* --------------------------------------------------------------- Shapes */
 
-  /** The visible half of a tube at one point. `each` gets its characters and their light. */
-  function ring(point, along, radius, each) {
-    const front = across(toViewer, along);
-    const side = cross(along, front);
+  /** Whether nothing within `radius` of a point can be in the picture. */
+  function isOutside(point, radius) {
+    const [x, y, z] = point;
+    const near = x * ax[2] + y * ay[2] + z * az[2];
+    const zoom = (DISTANCE / (DISTANCE - near)) * size.scale;
+    const margin = 2 * radius * zoom + 4;
+    const column = size.middle[0] + (x * ax[0] + y * ay[0] + z * az[0]) * zoom;
+    if (column < -margin || column > size.columns + margin) return true;
+    const line = size.middle[1] - (x * ax[1] + y * ay[1] + z * az[1]) * zoom * RATIO;
+    return line < -margin || line > size.lines + margin;
+  }
+
+  /**
+   * The visible half of a tube at one point. It is drawn as `owner`, with its light times
+   * `strength`, or its characters and their light go to `each`.
+   */
+  function ring(point, along, radius, owner, strength = 1, each = null) {
+    if (isOutside(point, radius)) return;
+    const [fx, fy, fz] = across(toViewer, along);
+    const sx = along[1] * fz - along[2] * fy;
+    const sy = along[2] * fx - along[0] * fz;
+    const sz = along[0] * fy - along[1] * fx;
     const steps = Math.ceil(radius * size.scale * 3.4) + 2;
+    const turns = halfTurn(steps);
     for (let step = 0; step <= steps; step += 1) {
-      const angle = (step / steps - 0.5) * Math.PI;
-      const [c, s] = [Math.cos(angle), Math.sin(angle)];
-      const nx = front[0] * c + side[0] * s;
-      const ny = front[1] * c + side[1] * s;
-      const nz = front[2] * c + side[2] * s;
+      const c = turns[2 * step];
+      const s = turns[2 * step + 1];
+      const nx = fx * c + sx * s;
+      const ny = fy * c + sy * s;
+      const nz = fz * c + sz * s;
       const at = reach(point[0] + nx * radius, point[1] + ny * radius, point[2] + nz * radius);
       if (at < 0) continue;
-      each(at, 0.3 + 0.75 * Math.max(0, nx * toLight[0] + ny * toLight[1] + nz * toLight[2]));
+      const light = 0.3 + 0.75 * Math.max(0, nx * toLight[0] + ny * toLight[1] + nz * toLight[2]);
+      if (each) each(at, light);
+      else put(at, light * strength, owner);
     }
   }
 
@@ -166,7 +199,7 @@ export function createStage() {
     const along = toLength(way);
     for (let out = 0; out <= length; out += step()) {
       const point = [from[0] + along[0] * out, from[1] + along[1] * out, from[2] + along[2] * out];
-      ring(point, along, radius, (at, light) => put(at, light * 0.8, owner));
+      ring(point, along, radius, owner, 0.8);
     }
   }
 
@@ -198,6 +231,7 @@ export function createStage() {
 
   /** A base: a flat piece full of its letter, from the strand toward its partner. */
   function plank(from, way, along, length, letter, owner, light, half = PLANK) {
+    if (isOutside(from, length + half)) return;
     const glyph = GLYPHS.lastIndexOf(letter);
     const steps = Math.ceil(length * size.scale * 1.2);
     const sides = Math.ceil(half * 2 * size.scale * 1.6);
@@ -372,23 +406,19 @@ export function createStage() {
   }
 
   /**
-   * Shows what was drawn, touching only the characters that are different now. While one
-   * scene takes over from another, `part` says how many may change already.
+   * Shows what was drawn. While one scene takes over from another, `part` says how many
+   * characters may change already.
    */
   function paint(part = 1) {
-    const [width, height] = atlas.cell;
+    let isNew = !isPrinted;
     for (let at = 0; at < cells.length; at += 1) {
-      const cell = cells[at];
-      if (cell === shown[at] || order[at] > part) continue;
-      shown[at] = cell;
-      const x = (at % size.columns) * width;
-      const y = Math.floor(at / size.columns) * height;
-      context.clearRect(x, y, width, height);
-      if (!cell) continue;
-      const glyph = (cell - 1) % GLYPHS.length;
-      const tone = Math.floor((cell - 1) / GLYPHS.length);
-      context.drawImage(atlas.canvas, glyph * width, tone * height, width, height, x, y, width, height);
+      if (cells[at] === shown[at] || order[at] > part) continue;
+      shown[at] = cells[at];
+      isNew = true;
     }
+    if (!isNew) return;
+    isPrinted = true;
+    printer.print(shown, size.columns, size.lines, atlas);
   }
 
   return {
@@ -420,6 +450,8 @@ export function createStage() {
       fade = strength;
     },
     isReady: () => Boolean(size),
+    /** Lets go of the picture for good. */
+    close: printer.close,
   };
 }
 
@@ -433,7 +465,7 @@ function createAtlas() {
   const blend = (a, b, part) => a.map((value, index) => value + (b[index] - value) * part);
 
   const [thread, core] = ['thread', 'core'].map((part) => {
-    const [dark, light] = [read(`--spool-${part}-dark`), read(`--spool-${part}-light`)];
+    const [dark, light] = [read(`--dna-${part}-dark`), read(`--dna-${part}-light`)];
     // From what hardly shows to what stands out most.
     return isLight ? [light, dark] : [dark, light];
   });
@@ -467,5 +499,5 @@ function createAtlas() {
       [...GLYPHS].forEach((glyph, index) => context.fillText(glyph, (index + 0.5) * cell[0], y));
     }
   }
-  return { canvas, cell, isLight, ratio };
+  return { canvas, cell, isLight, ratio, glyphs: GLYPHS.length };
 }

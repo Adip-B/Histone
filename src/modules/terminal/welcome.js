@@ -1,7 +1,7 @@
 // What an untouched terminal shows below its prompt: the app's logo and the
 // shortcuts. It leaves with the first key or as soon as output needs the room.
 
-import { createSpool } from '../shared/spool.js';
+import { createLogo } from '../shared/logo.js';
 
 const SHORTCUTS = [
   ['⌘T', 'New tab'],
@@ -9,13 +9,15 @@ const SHORTCUTS = [
   ['⌘1-9', 'Go to tab'],
   ['⇧⌘R', 'Rename tab'],
   ['⇧⌘G', 'Group tab'],
+  ['⌘R', 'Run last command again'],
+  ['⌘F', 'Find'],
   ['⌘K', 'Clear'],
-  ['⇧⌘H', 'History'],
+  ['⌃R', 'Search history'],
 ];
 
 export function createWelcome(container) {
   let element = null;
-  let spool = null;
+  let logo = null;
 
   /** `heading` says why it is here, if a new terminal isn't the reason. */
   function show(heading = '') {
@@ -33,11 +35,11 @@ export function createWelcome(container) {
         return [term, description];
       }),
     );
-    spool = createSpool({ width: 184, columns: 46 });
-    element.prepend(spool.element);
+    logo = createLogo({ size: 152, columns: 40 });
+    element.prepend(logo.element);
     container.append(element);
-    spool.draw();
-    spool.spin(1.6);
+    logo.draw();
+    logo.run();
   }
 
   function setHeading(heading) {
@@ -50,8 +52,8 @@ export function createWelcome(container) {
   function dismiss() {
     element?.remove();
     element = null;
-    spool = null;
+    logo = null;
   }
 
-  return { show, setHeading, dismiss, repaint: () => spool?.repaint() };
+  return { show, setHeading, dismiss, repaint: () => logo?.repaint() };
 }

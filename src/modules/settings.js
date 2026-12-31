@@ -5,6 +5,7 @@
 
 import { moveTo, visibleModules } from './shared/arrangement.js';
 import { ICONS } from './shared/icons.js';
+import { LEAST, MOST, NORMAL, zoomBy } from './shared/zoom.js';
 
 const { invoke } = window.__TAURI__.core;
 
@@ -64,6 +65,14 @@ const TEMPLATE = `
       ${segments('uiDensity', 'Interface density')}
       ${checkbox('compactSidebar', 'Compact sidebar')}
       ${checkbox('verticalTabs', 'Vertical terminal tabs')}
+      <div class="settings-row">
+        <span id="settings-zoom">Terminal text size</span>
+        <div class="segments stepper" role="group" aria-labelledby="settings-zoom">
+          <button type="button" data-zoom="-1" aria-label="Smaller" title="Smaller (⌘- in the Terminal)">-</button>
+          <output data-ref="zoom"></output>
+          <button type="button" data-zoom="1" aria-label="Larger" title="Larger (⌘+ in the Terminal)">+</button>
+        </div>
+      </div>
       ${checkbox('asciiArtwork', 'Album art as ASCII')}
       ${checkbox('tintArtwork', 'Tint album art with the accent color')}
     </section>
@@ -104,6 +113,8 @@ export function createSettings({ modules, current, apply }) {
     refs.view.addEventListener('click', ({ target }) => {
       const choice = target.closest('[data-key]');
       if (choice) change({ [choice.dataset.key]: choice.dataset.value });
+      const by = Number(target.closest('[data-zoom]')?.dataset.zoom ?? 0);
+      if (by) change({ terminalZoom: zoomBy(current().terminalZoom ?? NORMAL, by) });
     });
     refs.view.addEventListener('change', ({ target }) => {
       if (target.dataset.switch) change({ [target.dataset.switch]: target.checked });
@@ -220,6 +231,12 @@ export function createSettings({ modules, current, apply }) {
     for (const box of refs.view.querySelectorAll('[data-switch]')) {
       box.checked = Boolean(settings[box.dataset.switch]);
     }
+
+    const { terminalZoom: zoom = NORMAL } = settings;
+    refs.zoom.textContent = `${zoom}%`;
+    const [smaller, larger] = refs.view.querySelectorAll('[data-zoom]');
+    smaller.disabled = zoom <= LEAST;
+    larger.disabled = zoom >= MOST;
 
     const visible = visibleModules(settings);
     const { moduleOrder } = settings;

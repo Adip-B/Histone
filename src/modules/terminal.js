@@ -13,10 +13,13 @@ import { readColor, toHex } from './shared/colors.js';
 import { confirm, isConfirming } from './shared/confirm.js';
 import { ICONS } from './shared/icons.js';
 import { closeMenu, openMenu } from './shared/menu.js';
-import { wind } from './shared/spool.js';
+import { NORMAL, zoomBy } from './shared/zoom.js';
+import { createFinder } from './terminal/find.js';
 import { add, freeName, groupsOf, membersOf, regroup } from './terminal/groups.js';
-import { createHistoryPopover, createWorkspacesPopover } from './terminal/popovers.js';
+import { createLinkProvider } from './terminal/links.js';
+import { endOf, linesBelow, promptOf, takeSnapshot } from './terminal/snapshot.js';
 import { createWelcome } from './terminal/welcome.js';
+import { createWorkspacesPopover } from './terminal/workspaces.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -27,12 +30,32 @@ const SCROLLBACK_LINES = 2000;
 const HISTORY_LIMIT = 100;
 /** Long enough for a `cd` to have taken effect. */
 const SAVE_DELAY_MS = 400;
+/** Screens are saved once nothing has been printed for this long. */
+const QUIET_MS = 300;
+/** While something keeps printing, they are saved this often. */
+const SCREEN_DELAY_MS = 5000;
+/** Quitting waits no longer than this for the tabs to be saved. */
+const QUIT_PATIENCE_MS = 2000;
+/** And no longer than this for a program to stop printing. */
+const DRAW_PATIENCE_MS = 500;
 
 /** How many lines a shell may use before the welcome makes room. */
 const WELCOME_LINES = 4;
 
 /** How long the status line stays lit after the last output. */
 const REST_MS = 400;
+
+/** In pixels, at 100 %. */
+const TEXT_SIZE = 12.5;
+
+/** So many closed tabs can be opened again. */
+const CLOSED_LIMIT = 10;
+/** Said below what a program had printed when it was ended. */
+const ENDED_NOTE = '\x1b[0;2m[No longer running]\x1b[0m\r\n';
+/** Ctrl+E and Ctrl+U: to the end of the line, then delete all of it. */
+const EMPTY_LINE = '\x05\x15';
+/** How long a note stays in the status line. */
+const NOTE_MS = 4000;
 
 /** How servers say where they are, as in "Server running at http://localhost:3000". */
 const ADDRESS = /(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\bport)\W{0,4}\d{2,5}\b/i;
@@ -54,21 +77,20 @@ const TEMPLATE = `
     <span class="terminal-folder" data-ref="folder"></span>
     <span class="terminal-branch" data-ref="branch" title="Git branch" hidden></span>
     <button class="line-button terminal-below" data-ref="below" type="button" title="Go to the end" hidden></button>
+    <span class="terminal-note" data-ref="note" role="status"></span>
     <span class="terminal-gap"></span>
     <button class="line-button" data-ref="portsButton" type="button" aria-label="Ports" title="Open ports" aria-expanded="false">${ICONS.ports}ports<span class="count" data-ref="portsCount" hidden></span></button>
-    <button class="line-button" data-ref="historyButton" type="button" aria-label="History" title="History (⇧⌘H)" aria-haspopup="dialog">${ICONS.history}history<span class="count" data-ref="historyCount" hidden></span></button>
     <button class="line-button" data-ref="workspacesButton" type="button" aria-label="Workspaces" title="Saved tab arrangements" aria-haspopup="dialog">${ICONS.workspaces}workspaces</button>
     <span class="terminal-size" data-ref="size"></span>
   </div>
-  <div class="popover" data-ref="historyPanel" role="dialog" aria-label="History" hidden></div>
   <div class="popover" data-ref="workspacesPanel" role="dialog" aria-label="Workspaces" hidden></div>
 `;
 
 let root = null;
 let refs = null;
-let historyPopover = null;
 let workspacesPopover = null;
 let portManager = null;
+let finder = null;
 let welcome = null;
 let onStage = false;
 let ready = null; // Settles when tabs can be opened
@@ -96,7 +118,8 @@ function unmount() {
   onStage = false;
   window.removeEventListener('keydown', onShortcut, true);
   window.removeEventListener('resize', fitActive);
-  closePopovers();
+  workspacesPopover.close({ refocus: false });
+  finder.close({ refocus: false });
   closeMenu();
   portManager.pause();
   root.remove();
@@ -116,7 +139,8 @@ function build() {
     active?.term.focus();
   });
   welcome = createWelcome(refs.panes);
-  buildPopovers();
+  finder = createFinder(refs.panes, { getTerm: () => active?.term, onClose: focusShell });
+  buildWorkspaces();
   portManager = createPortManager(refs.portsPanel, {
     showTab(id) {
       const tab = tabs.find((candidate) => candidate.id === id);
@@ -146,6 +170,7 @@ function build() {
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', repaint);
   document.addEventListener('settings:applied', repaint);
   document.addEventListener('settings:applied', turnTabs);
+  document.addEventListener('settings:applied', resizeText);
   turnTabs();
   window.addEventListener('beforeunload', () => saveSession({ now: true }));
   ready = prepare();
@@ -157,12 +182,30 @@ function turnTabs() {
   refs.tabs.ariaOrientation = isVertical ? 'vertical' : 'horizontal';
 }
 
+const zoomOf = () => Number(document.documentElement.dataset.terminalZoom);
+const textSize = () => (TEXT_SIZE * zoomOf()) / 100;
+
+function resizeText() {
+  const size = textSize();
+  if (tabs.every(({ term }) => term.options.fontSize === size)) return;
+  for (const { term } of tabs) term.options.fontSize = size;
+  fitActive();
+}
+
+/** The settings keep it, and tell `resizeText`. */
+function zoomTo(terminalZoom) {
+  if (terminalZoom !== zoomOf()) {
+    document.dispatchEvent(new CustomEvent('settings:change', { detail: { terminalZoom } }));
+  }
+  note(`Text size ${terminalZoom}%`);
+}
+
 async function prepare() {
   await Promise.all([
     ...ENGINE.map(loadScript),
     listen('terminal:data', ({ payload }) => route(payload.id, receive)),
     listen('terminal:exit', ({ payload }) => route(payload.id, end)),
-    listen('terminal:quit', ({ payload }) => askToQuit(payload)),
+    listen('terminal:quit', ({ payload }) => quit(payload)),
     loadState(),
   ]);
   isReady = true;
@@ -184,9 +227,10 @@ async function start() {
   // The user may have opened a tab or left in the meantime.
   if (!tabs.length) {
     if (!onStage) return;
-    if (!started) welcome.show();
     const { auto_restore: wanted, last_session: last } = persisted;
-    if (!started && wanted && last?.tabs.length) openArrangement(last);
+    const isComingBack = !started && wanted && last?.tabs.length > 0;
+    if (!started && !(isComingBack && last.tabs[last.active_index]?.screen)) welcome.show();
+    if (isComingBack) openArrangement(last);
     else openTab();
   }
   started = true;
@@ -196,12 +240,12 @@ async function start() {
 
 /** Opens a tab, as a saved one if given. */
 async function openTab(
-  { title = '', cwd = '', history = [], group = null } = {},
+  { title = '', cwd = '', history = [], screen = '', text = '', group = null } = {},
   { show = true } = {},
 ) {
   // Only the very first time. After that, the tab has to be there at once.
   if (!isReady) await ready;
-  const tab = createTab({ title, cwd, history, group });
+  const tab = createTab({ title, cwd, history, screen, group });
   add(tabs, tab);
   if (show) activate(tab);
   else render();
@@ -210,6 +254,13 @@ async function openTab(
   await afterLayout();
   if (!tabs.includes(tab)) return;
   fitActive();
+  // Before the new shell prints its prompt below.
+  if (screen) await showAgain(tab);
+  else if (text) {
+    await new Promise((resolve) => tab.term.write(text, resolve));
+    screenChanged(tab);
+  }
+  if (!tabs.includes(tab)) return;
 
   const { cols, rows } = tab.term;
   Object.assign(tab, { cols, rows });
@@ -237,7 +288,7 @@ async function openTab(
   scheduleSave();
 }
 
-function createTab({ title, cwd, history, group }) {
+function createTab({ title, cwd, history, screen, group }) {
   const pane = document.createElement('div');
   pane.className = 'terminal-pane';
   refs.panes.append(pane);
@@ -263,14 +314,21 @@ function createTab({ title, cwd, history, group }) {
   const term = new window.Terminal({
     cursorBlink: true,
     fontFamily: token('--font-terminal'),
-    fontSize: 12.5,
+    fontSize: textSize(),
     lineHeight: 1.15,
     // Rescues text a program prints in nearly the background's color, such as
     // white on a light background.
     minimumContrastRatio: 3,
     scrollback: SCROLLBACK_LINES,
     theme: readTheme(),
+    // For links that a program has put behind other words.
+    linkHandler: {
+      activate: (event, url) => event.metaKey && openLink(url),
+      hover: (_, url) => showLink(url),
+      leave: () => showLink(''),
+    },
   });
+  term.registerLinkProvider(createLinkProvider(term, { hover: showLink, open: openLink }));
   const fit = new window.FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(pane);
@@ -291,7 +349,13 @@ function createTab({ title, cwd, history, group }) {
     wasShown: false,
     isInSight: true, // As xterm assumes at first, see `fitActive`
     sighting: null,
-    history: history.slice(-HISTORY_LIMIT), // Oldest first
+    history: history.slice(-HISTORY_LIMIT), // Commands for the next shell, oldest first
+    screen, // The file its screen was last saved in, if there was something on it
+    isScreenSaved: true,
+    prompt: null, // Marks where the shell's prompt begins
+    waiting: null, // Marks where the shell waits for a command, behind the prompt
+    savedPrompt: null, // The one that everything above has been saved for
+    isInCommand: false, // Between the start of a command and the next prompt
     recorder: createCommandRecorder(screenOf(term)),
     cols: 0, // The size the shell was last told
     rows: 0,
@@ -322,6 +386,8 @@ function createTab({ title, cwd, history, group }) {
   });
   term.onRender(() => renderBelow(tab));
   term.onBell(() => announce(tab, 'bell'));
+  term.parser.registerOscHandler(133, (mark) => noticeMark(tab, mark));
+  term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (modes) => noticeWaiting(tab, modes));
   term.onTitleChange((shellTitle) => {
     if (!shellTitle.trim()) return;
     tab.shellTitle = shellTitle;
@@ -333,7 +399,11 @@ function createTab({ title, cwd, history, group }) {
 
 function activate(tab) {
   const changed = tab !== active;
-  if (changed) closePopovers();
+  if (changed) {
+    workspacesPopover.close({ refocus: false });
+    finder.close({ refocus: false });
+    note('');
+  }
   closeMenu();
   // It belongs to the tab it was shown with.
   if (changed && active && tab) welcome.dismiss();
@@ -358,6 +428,7 @@ function activate(tab) {
 function closeTab(tab) {
   const index = tabs.indexOf(tab);
   if (index < 0) return;
+  keepClosed(tab);
   tabs.splice(index, 1);
   if (tab.id !== null) invoke('terminal_kill', { id: tab.id });
   tab.id = null;
@@ -371,6 +442,25 @@ function closeTab(tab) {
   else render();
   scheduleSave();
   portManager.expectChange();
+}
+
+/** The tabs closed last, with what was on their screens, the latest at the end. */
+const closed = [];
+
+function keepClosed(tab) {
+  const { name, cwd, history, term, isInCommand, ended, id, group } = tab;
+  const isOver = !ended && !isInCommand && linesBelow(term, tab.waiting) <= 0;
+  let text = takeSnapshot(term, isOver ? promptOf(term, tab.prompt) : endOf(term));
+  if (id !== null && isInCommand) text += ENDED_NOTE;
+  // An empty one that nothing was done in would only be in the way.
+  if (!text && !name && !history.length) return;
+  closed.push({ title: name, cwd, history, text, group });
+  if (closed.length > CLOSED_LIMIT) closed.shift();
+}
+
+function reopenTab() {
+  const last = closed.pop();
+  if (last) openTab(last);
 }
 
 /* -------------------------------------------------------------- Renaming */
@@ -490,7 +580,9 @@ async function closeGroup(group) {
 
 /* ----------------------------------------------------------------- Menus */
 
-const focusShell = () => active?.term.focus();
+const focusShell = () => {
+  if (onStage) active?.term.focus();
+};
 
 function openTabMenu(event, tab) {
   // The text field has a menu of its own, with Paste.
@@ -500,6 +592,14 @@ function openTabMenu(event, tab) {
     label: titleOf(tab),
     onClose: focusShell,
     items: [
+      ...(tab.history.length && !tab.ended
+        ? [{ label: 'Run last command again', keys: '⌘R', run: () => rerun(tab) }]
+        : []),
+      ...tab.ports.slice(0, NAMED_PROGRAMS).map((port) => ({
+        label: `Open localhost:${port}`,
+        run: () => openLink(`http://localhost:${port}`),
+      })),
+      ...(tab.ports.length ? [null] : []),
       { label: 'Rename', keys: '⇧⌘R', run: () => renameTab(tab) },
       null,
       { label: 'New group', keys: '⇧⌘G', run: () => startGroup(tab) },
@@ -509,6 +609,7 @@ function openTabMenu(event, tab) {
         : []),
       null,
       { label: 'Close', keys: '⌘W', run: () => closeTab(tab) },
+      ...(closed.length ? [{ label: 'Reopen closed tab', keys: '⇧⌘T', run: reopenTab }] : []),
     ],
   });
 }
@@ -521,6 +622,7 @@ function openGroupMenu(event, group) {
       { label: 'Rename', run: () => renameGroup(group) },
       { label: group.collapsed ? 'Expand' : 'Collapse', run: () => toggleGroup(group) },
       { label: 'New tab in group', run: () => openTab({ group }) },
+      { label: 'Run last commands again…', run: () => rerunGroup(group) },
       null,
       {
         label: 'Ungroup',
@@ -535,17 +637,95 @@ function openGroupMenu(event, group) {
   });
 }
 
+/* --------------------------------------------------------- Running again */
+
+/** Enters a tab's latest command once more, in place of what is on the line. */
+async function rerun(tab) {
+  const command = tab.history.at(-1);
+  if (tab.ended) return;
+  if (!command) note('No command to run again yet');
+  else if (await isIdle(tab)) enter(tab, command);
+  else note('Still running. ⌃C stops it');
+}
+
+/** Such as all the servers of a project, after a restart. */
+async function rerunGroup(group) {
+  const members = membersOf(tabs, group).filter(({ ended, history }) => !ended && history.length);
+  const idle = await Promise.all(members.map(isIdle));
+  const ready = members
+    .filter((_, index) => idle[index])
+    .map((tab) => ({ tab, command: tab.history.at(-1) }));
+  if (!ready.length) {
+    note(members.length ? `Everything in ${group.name} is still running` : 'No commands to run again yet');
+    return;
+  }
+  const question = confirm({
+    title: `Run again in ${group.name}?`,
+    text: ready.map(({ tab, command }) => `${titleOf(tab)}: ${command}`).join('\n'),
+    action: ready.length === 1 ? 'Run' : `Run All ${ready.length}`,
+    isDanger: false,
+  });
+  if (!(await question.answer)) return;
+  for (const { tab, command } of ready) {
+    if (tabs.includes(tab) && (await isIdle(tab))) enter(tab, command);
+  }
+}
+
+/** Whether its shell waits for a command. One that still starts will do so. */
+async function isIdle({ id }) {
+  return id === null || invoke('terminal_at_prompt', { id });
+}
+
+/** As if it had been typed, so it is also remembered like that. */
+function enter(tab, command) {
+  if (tab.recorder.started) sendInput(tab, EMPTY_LINE);
+  tab.term.paste(command);
+  sendInput(tab, '\r');
+}
+
+/* ----------------------------------------------------------------- Links */
+
+function openLink(url) {
+  invoke('open_link', { url }).catch((error) => note(`Could not open it: ${error}`));
+}
+
+const showLink = (url) => note(url && `⌘-click opens ${url}`, { stays: true });
+
+let noteTimer = null;
+
+/** Says something in the status line. An empty text takes it away. */
+function note(text, { stays = false } = {}) {
+  clearTimeout(noteTimer);
+  refs.note.textContent = text;
+  refs.note.title = text;
+  if (text && !stays) noteTimer = setTimeout(() => note(''), NOTE_MS);
+}
+
 /* ------------------------------------------------------ Running programs */
 
-/** macOS wants to quit, but these programs would end with it. */
-async function askToQuit(running) {
-  if (isConfirming()) return;
-  const question = confirm({
-    title: 'Quit Histone?',
-    text: `This stops what is still running in the Terminal:\n\n${listPrograms(running)}`,
-    action: 'Quit',
-  });
-  if (await question.answer) invoke('quit');
+/** macOS wants to quit. If these programs would end with it, the user decides. */
+async function quit(running) {
+  if (running.length) {
+    if (isConfirming()) return;
+    const question = confirm({
+      title: 'Quit Histone?',
+      text: `This stops what is still running in the Terminal:\n\n${listPrograms(running)}`,
+      action: 'Quit',
+    });
+    if (!(await question.answer)) return;
+  }
+  await Promise.race([saveAll().catch(console.error), pause(QUIT_PATIENCE_MS)]);
+  invoke('quit');
+}
+
+/** With what was printed just now, unless that never ends. */
+async function saveAll() {
+  await Promise.race([Promise.all(tabs.map(drawn)), pause(DRAW_PATIENCE_MS)]);
+  await Promise.all([saveSession(), saveScreens()]);
+}
+
+function pause(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
 function listPrograms(running) {
@@ -622,6 +802,7 @@ async function draw(tab) {
     const text = tab.decoder.decode(bytes, { stream: true });
     if (!text) continue;
     await new Promise((resolve) => tab.term.write(text, resolve));
+    screenChanged(tab);
     announce(tab, 'output', text);
     watchForServers(tab, text);
   }
@@ -639,7 +820,6 @@ function announce(tab, news, text = '') {
   }
   if (!text) return;
   if (tab.term.buffer.active.cursorY >= WELCOME_LINES) welcome.dismiss();
-  wind(text, 0.25);
   refs.pulse.classList.add('is-lit');
   clearTimeout(restTimer);
   restTimer = setTimeout(() => refs.pulse.classList.remove('is-lit'), REST_MS);
@@ -655,7 +835,7 @@ function finish(tab, message) {
   tab.ended = true;
   tab.ports = [];
   // Dim text, then a hidden cursor.
-  tab.term.write(`\r\n\x1b[0;2m[${message}]\x1b[0m\x1b[?25l`);
+  tab.term.write(`\r\n\x1b[0;2m[${message}]\x1b[0m\x1b[?25l`, () => screenChanged(tab));
   render();
   portManager.expectChange();
 }
@@ -717,21 +897,7 @@ function remember(tab, commands) {
     if (command !== tab.history.at(-1)) tab.history.push(command);
   }
   tab.history = tab.history.slice(-HISTORY_LIMIT);
-  if (tab === active && historyPopover.isOpen()) historyPopover.render();
-  renderStatus();
   scheduleSave();
-}
-
-/** Puts a command on the prompt. Returns a message if that isn't possible. */
-async function useCommand(command, { run }) {
-  const tab = active;
-  if (!tab || tab.id === null) return 'This shell has ended';
-  if (!(await invoke('terminal_at_prompt', { id: tab.id }))) return 'A program is still running';
-  // Ctrl+U: don't run it together with something half typed.
-  if (run) sendInput(tab, '\x15');
-  tab.term.paste(command);
-  if (run) sendInput(tab, '\r');
-  return null;
 }
 
 /** Resolves once everything received so far is on the screen. */
@@ -757,10 +923,11 @@ function describeTabs() {
   const groups = groupsOf(tabs);
   return {
     activeIndex: Math.max(0, tabs.indexOf(active)),
-    tabs: tabs.map(({ name, cwd, history, group }) => ({
+    tabs: tabs.map(({ name, cwd, history, screen, group }) => ({
       title: name,
       cwd,
       history,
+      screen,
       group: group && groups.indexOf(group),
     })),
     groups: groups.map(({ name, collapsed }) => ({ name, collapsed })),
@@ -800,7 +967,23 @@ async function saveSession({ now = false, autoRestore = null } = {}) {
     await refreshFolders();
     refreshBranch();
   }
-  await invoke('terminal_save_last_session', { ...describeTabs(), autoRestore });
+  await (now ? saveTabs() : inTurn(() => saveTabs(autoRestore)));
+}
+
+function saveTabs(autoRestore = null) {
+  return invoke('terminal_save_last_session', { ...describeTabs(), autoRestore });
+}
+
+let saving = Promise.resolve();
+
+/**
+ * Runs one save after the other. Each one that changes the tabs also removes the
+ * screens that no saved tab has, which mustn't hit one that is just being added.
+ */
+function inTurn(save) {
+  const saved = saving.then(save);
+  saving = saved.catch(() => {});
+  return saved;
 }
 
 /** Opens an arrangement's tabs next to the open ones. */
@@ -821,24 +1004,21 @@ async function restore(arrangement) {
   old.filter((_, index) => idle[index]).forEach(closeTab);
 }
 
-function buildPopovers() {
-  const onClose = () => active?.term.focus();
-  historyPopover = createHistoryPopover(refs.historyButton, refs.historyPanel, {
-    getHistory: () => active?.history ?? [],
-    use: useCommand,
-    clear() {
-      active.history = [];
-      renderStatus();
-      scheduleSave();
-    },
-    onClose,
-  });
+function buildWorkspaces() {
   workspacesPopover = createWorkspacesPopover(refs.workspacesButton, refs.workspacesPanel, {
     getState: () => persisted,
     async save(name) {
       if (!tabs.length) throw 'There are no open tabs to save';
       await refreshFolders();
-      const saved = await invoke('terminal_save_arrangement', { name, ...describeTabs() });
+      const saved = await inTurn(async () => {
+        const open = [...tabs];
+        const arrangement = describeTabs();
+        // Copies, as the open tabs go on.
+        for (const [index, tab] of open.entries()) {
+          arrangement.tabs[index].screen = await storeScreen(tab, null);
+        }
+        return invoke('terminal_save_arrangement', { name, ...arrangement });
+      });
       const others = persisted.arrangements;
       const index = others.findIndex(({ id }) => id === saved.id);
       if (index < 0) others.push(saved);
@@ -850,16 +1030,107 @@ function buildPopovers() {
       persisted.arrangements = persisted.arrangements.filter((saved) => saved.id !== id);
     },
     async setAutoRestore(on) {
+      for (const tab of tabs) {
+        // Without it, nothing needs the screens of the open tabs.
+        if (!on) tab.screen = '';
+        tab.savedPrompt = null;
+        tab.isScreenSaved = false;
+      }
       await saveSession({ autoRestore: on });
       persisted.auto_restore = on;
+      await saveScreens();
     },
-    onClose,
+    onClose: focusShell,
   });
 }
 
-function closePopovers() {
-  historyPopover.close({ refocus: false });
-  workspacesPopover.close({ refocus: false });
+/* --------------------------------------------------------------- Screens */
+
+// What is on a tab's screen is saved as well, so that the tab looks the same when it
+// comes back. Only its last prompt is left out, as the new shell prints one.
+
+/** Shells say with "133;A" that a prompt begins, and with "133;C" that a command does. */
+function noticeMark(tab, mark) {
+  if (/^A(;|$)/.test(mark)) {
+    tab.prompt?.dispose();
+    tab.prompt = tab.term.registerMarker(0) ?? null;
+    tab.waiting?.dispose();
+    tab.waiting = null;
+    tab.isInCommand = false;
+  } else if (/^C(;|$)/.test(mark)) tab.isInCommand = true;
+  return true;
+}
+
+/** Once its prompt is there, zsh asks for pasted text to be marked (mode 2004). */
+function noticeWaiting(tab, modes) {
+  if (modes.includes(2004) && tab.prompt && !tab.isInCommand) {
+    tab.waiting?.dispose();
+    tab.waiting = tab.term.registerMarker(0) ?? null;
+  }
+  return false; // It is still for xterm to do.
+}
+
+let screenTimer = null;
+let screenDeadline = 0;
+
+function screenChanged(tab) {
+  tab.isScreenSaved = false;
+  const now = performance.now();
+  if (screenTimer === null) screenDeadline = now + SCREEN_DELAY_MS;
+  clearTimeout(screenTimer);
+  const wait = Math.max(0, Math.min(QUIET_MS, screenDeadline - now));
+  screenTimer = setTimeout(() => saveScreens().catch(console.error), wait);
+}
+
+async function saveScreens() {
+  clearTimeout(screenTimer);
+  screenTimer = null;
+  if (!persisted.auto_restore) return;
+  await inTurn(async () => {
+    let isNew = false;
+    for (const tab of tabs.filter(({ isScreenSaved }) => !isScreenSaved)) {
+      tab.isScreenSaved = true; // Until something else is printed
+      // Typing at the prompt changes nothing above it.
+      const isWaiting = !tab.isInCommand && !linesBelow(tab.term, tab.waiting);
+      const prompt = isWaiting ? tab.prompt : null;
+      if (prompt && prompt === tab.savedPrompt) continue;
+      tab.savedPrompt = prompt;
+      const screen = await storeScreen(tab, isShared(tab) ? null : tab.screen);
+      isNew ||= screen !== tab.screen;
+      tab.screen = screen;
+    }
+    if (isNew && started) await saveTabs();
+  });
+}
+
+/** Whether a workspace or another tab came back from the same file. */
+function isShared(tab) {
+  const others = [...persisted.arrangements.flatMap((saved) => saved.tabs), ...tabs];
+  return others.some((other) => other !== tab && other.screen === tab.screen);
+}
+
+/** Writes a tab's screen to the file `screen`, or a new one. Returns its name. */
+async function storeScreen(tab, screen) {
+  const { id, term } = tab;
+  const isAtPrompt = id !== null && (await invoke('terminal_at_prompt', { id }));
+  // It may have been closed in the meantime.
+  if (!tabs.includes(tab)) return '';
+  // What programs in the background print comes after the prompt, so that has to stay.
+  const isOver = isAtPrompt && !tab.isInCommand && linesBelow(term, tab.waiting) <= 0;
+  let text = takeSnapshot(term, isOver ? promptOf(term, tab.prompt) : endOf(term));
+  // Nothing is started again, though the screen may look like it.
+  if (id !== null && !isAtPrompt) text += ENDED_NOTE;
+  return text && invoke('terminal_save_screen', { screen: screen || null, text });
+}
+
+async function showAgain(tab) {
+  try {
+    const text = await invoke('terminal_load_screen', { screen: tab.screen });
+    await new Promise((resolve) => tab.term.write(new Uint8Array(text), resolve));
+  } catch (error) {
+    // The tab is still good without it.
+    console.error(error);
+  }
 }
 
 /* ------------------------------------------------------------------ Size */
@@ -988,13 +1259,11 @@ function renderGroup(group) {
 }
 
 function renderStatus() {
-  const { cwd = '', branch = null, history = [], ended, term } = active ?? {};
+  const { cwd = '', branch = null, ended, term } = active ?? {};
   refs.folder.textContent = cwd.replace(/^\/Users\/[^/]+/, '~');
   refs.folder.title = cwd;
   refs.branch.textContent = branch ?? '';
   refs.branch.hidden = !branch;
-  refs.historyCount.textContent = history.length;
-  refs.historyCount.hidden = !history.length;
   if (!term) refs.size.textContent = '';
   else refs.size.textContent = ended ? 'ended' : `${term.cols}x${term.rows}`;
   renderBelow(active);
@@ -1014,18 +1283,24 @@ function renderBelow(tab) {
 /* ------------------------------------------------------------- Shortcuts */
 
 function shortcutFor({ key, code, shiftKey }) {
+  // On many keyboards, + is only there with Shift, and = is on the same key.
+  if (key === '+' || key === '=') return () => zoomTo(zoomBy(zoomOf(), 1));
+  if (key === '-') return () => zoomTo(zoomBy(zoomOf(), -1));
+  if (key === '0') return () => zoomTo(NORMAL);
   if (shiftKey) {
     if (code === 'BracketLeft') return () => step(-1);
     if (code === 'BracketRight') return () => step(1);
-    if (key.toLowerCase() === 'h') return historyPopover.toggle;
     if (key.toLowerCase() === 'r') return active && (() => renameTab(active));
     if (key.toLowerCase() === 'g') return active && (() => startGroup(active));
+    if (key.toLowerCase() === 't') return closed.length > 0 && reopenTab;
     return null;
   }
   if (key === 't') return () => openTab();
   // With no tab left, Cmd+W is the window's again.
   if (key === 'w') return active && (() => closeTab(active));
   if (key === 'k') return active && (() => clear(active));
+  if (key === 'r') return active && (() => rerun(active));
+  if (key === 'f') return active && finder.open;
   const digit = /^Digit([1-9])$/.exec(code)?.[1];
   return digit ? () => tabs[digit - 1] && activate(tabs[digit - 1]) : null;
 }
@@ -1046,9 +1321,13 @@ function step(by) {
   if (tabs.length) activate(tabs.at((tabs.indexOf(active) + by) % tabs.length));
 }
 
-function clear({ term }) {
+function clear(tab) {
+  const { term } = tab;
   // Full-screen programs draw their own screen and wouldn't notice.
-  if (term.buffer.active.type === 'normal') term.clear();
+  if (term.buffer.active.type !== 'normal') return;
+  term.clear();
+  tab.savedPrompt = null;
+  screenChanged(tab);
 }
 
 /* ----------------------------------------------------------------- Theme */

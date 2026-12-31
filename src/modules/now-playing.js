@@ -7,12 +7,13 @@ import { createLyrics } from './now-playing/lyrics.js';
 import { clock, parseTime } from './now-playing/time.js';
 import { drawPicture } from './shared/ascii.js';
 import { ICONS } from './shared/icons.js';
-import { wind } from './shared/spool.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const TICK_MS = 250;
+/** How finely the bars are drawn: no step is wider than one of the screen's pixels. */
+const BAR_STEPS = { main: 4000, mini: 280 };
 const ERROR_MS = 4000;
 const KEY_STEP_SECONDS = 5;
 const STEP_SECONDS = 15;
@@ -106,6 +107,21 @@ let seeking = false;
 
 /* ------------------------------------------------------------- Lifecycle */
 
+let glances = 0; // Lines about it on Home
+let watched = null;
+
+/**
+ * Tells the backend how much can be seen. Every time it asks about an app in the
+ * background, that starts a small program, so it leaves out what nobody looks at.
+ */
+function tellWatch() {
+  const watch = document.hidden ? 'none' : view ? 'all' : glances ? 'main' : 'none';
+  if (watch === watched) return;
+  watched = watch;
+  invoke('now_playing_watch', { watch }).catch(console.error);
+}
+document.addEventListener('visibilitychange', tellWatch);
+
 function mount(container) {
   container.innerHTML = TEMPLATE;
   const refs = {};
@@ -157,6 +173,7 @@ function mount(container) {
   refs.slider.addEventListener('keydown', onSliderKey);
   document.addEventListener('visibilitychange', onVisibility);
 
+  tellWatch();
   connect(mounted);
 }
 
@@ -199,6 +216,7 @@ function unmount() {
   rows.clear();
   anchors.clear();
   scrubbing = false;
+  tellWatch();
 }
 
 /** Nobody can see the bars move while the window is covered or hidden. */
@@ -290,10 +308,6 @@ function render() {
   setText(refs.source, source);
   refs.source.title = `Open ${source}`;
   setText(refs.title, track.title);
-  if (view.title !== track.title) {
-    view.title = track.title;
-    wind(track.title);
-  }
   setText(refs.artist, track.artist);
   setText(refs.album, track.album);
   refs.title.title = track.title;
@@ -341,20 +355,27 @@ function renderPositions() {
 function renderPosition() {
   if (scrubbing) return;
   const seconds = positionOf(track);
-  view.refs.slider.value = track.duration ? seconds : 0;
+  const { slider } = view.refs;
+  const value = track.duration ? seconds : 0;
+  if (Math.abs(slider.valueAsNumber - value) > slider.max / BAR_STEPS.main) slider.value = value;
   drawPosition(seconds);
   view.lyrics.follow(seconds);
+}
+
+/** Fills a bar up to `part`. It is left alone if nobody could see the difference. */
+function fill(bar, part, steps) {
+  const filled = `${(Math.round(part * steps) / steps) * 100}%`;
+  if (bar.style.getPropertyValue('--filled') !== filled) bar.style.setProperty('--filled', filled);
 }
 
 function drawPosition(seconds) {
   const { slider, elapsed } = view.refs;
   const { duration } = track;
-  slider.style.setProperty('--filled', `${duration ? (seconds / duration) * 100 : 0}%`);
-  slider.setAttribute(
-    'aria-valuetext',
-    duration ? `${clock(seconds)} of ${clock(duration)}` : clock(seconds),
-  );
-  elapsed.textContent = clock(seconds);
+  const time = clock(seconds);
+  const spoken = duration ? `${time} of ${clock(duration)}` : time;
+  if (slider.ariaValueText !== spoken) slider.ariaValueText = spoken;
+  if (elapsed.textContent !== time) elapsed.textContent = time;
+  fill(slider, duration ? seconds / duration : 0, BAR_STEPS.main);
 }
 
 /** Whether the artwork should be characters. A setting, which a click on it changes. */
@@ -476,8 +497,7 @@ function createRow() {
   }
 
   function renderPosition() {
-    const done = state.duration ? positionOf(state) / state.duration : 0;
-    progress.style.setProperty('--filled', `${done * 100}%`);
+    fill(progress, state.duration ? positionOf(state) / state.duration : 0, BAR_STEPS.mini);
   }
 
   return { element, update, renderPosition };
@@ -698,9 +718,13 @@ function glance(show) {
   ]) {
     listen(event, handle).then((stop) => (isOver ? stop() : stops.push(stop)));
   }
+  glances += 1;
+  tellWatch();
   ask();
   return () => {
     isOver = true;
+    glances -= 1;
+    tellWatch();
     for (const stop of stops) stop();
   };
 }

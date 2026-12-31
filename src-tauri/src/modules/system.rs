@@ -124,6 +124,7 @@ struct Machine {
     battery: Option<Battery>,
     /// What `ps` says about processes that `sysinfo` can't look into.
     hidden: HashMap<u32, Usage>,
+    hidden_read_at: Option<Instant>,
     read_at: Option<Instant>,
     slow_read_at: Option<Instant>,
 }
@@ -158,9 +159,22 @@ impl Machine {
             disks: Disks::new_with_refreshed_list(),
             battery: None,
             hidden: HashMap::new(),
+            hidden_read_at: None,
             read_at: None,
             slow_read_at: None,
         }
+    }
+
+    /// `ps` takes longer than the rest together, so it only runs for a list of all
+    /// processes.
+    fn refresh_hidden(&mut self) {
+        if self.hidden_read_at.is_some_and(|at| at.elapsed() < FRESH) {
+            return;
+        }
+        self.hidden = output_of("/bin/ps", &["-axo", "pid=,%cpu=,rss="])
+            .map(|output| parse_usage(&output))
+            .unwrap_or_default();
+        self.hidden_read_at = Some(Instant::now());
     }
 
     fn refresh(&mut self) {
@@ -177,9 +191,6 @@ impl Machine {
         }
         self.read_usage();
         self.system.refresh_memory();
-        self.hidden = output_of("/bin/ps", &["-axo", "pid=,%cpu=,rss="])
-            .map(|output| parse_usage(&output))
-            .unwrap_or_default();
         self.read_at = Some(Instant::now());
 
         if self.slow_read_at.is_none_or(|at| at.elapsed() >= SLOW) {
@@ -358,12 +369,14 @@ fn parse_remaining(text: &str) -> Option<String> {
 // Commands. Both wait for other processes, so they stay off the main thread.
 // ---------------------------------------------------------------------------
 
-/// `sort_by` is "memory", the default, or "cpu".
+/// `sort_by` is "memory", the default, or "cpu". With `brief`, only the numbers for
+/// the whole Mac are up to date.
 #[tauri::command(async)]
 pub fn system_get_snapshot(
     monitor: State<'_, Monitor>,
     sort_by: Option<String>,
     watch: Option<Vec<u32>>,
+    brief: Option<bool>,
 ) -> Result<SystemSnapshot, String> {
     let order = match sort_by.as_deref() {
         None | Some("memory") => Order::Memory,
@@ -373,6 +386,9 @@ pub fn system_get_snapshot(
     let mut machine = monitor.0.lock().unwrap_or_else(PoisonError::into_inner);
     let machine = machine.get_or_insert_with(Machine::new);
     machine.refresh();
+    if !brief.unwrap_or(false) || machine.hidden_read_at.is_none() {
+        machine.refresh_hidden();
+    }
     Ok(machine.snapshot(order, &watch.unwrap_or_default()))
 }
 
@@ -464,6 +480,7 @@ mod tests {
             .unwrap();
         let mut machine = Machine::new();
         machine.refresh();
+        machine.refresh_hidden();
         let snapshot = machine.snapshot(Order::Cpu, &[busy.id(), 1, u32::MAX]);
         let _ = busy.kill();
         let _ = busy.wait();

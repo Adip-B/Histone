@@ -23,7 +23,7 @@ function drawStrand(stage, isTwin) {
   const step = stage.step() / Math.hypot(1, TWIST);
   for (let x = -end; x <= end; x += step) {
     const point = strandAt(x, isTwin);
-    stage.ring(point, alongAt(point), 0.1, (at, light) => stage.put(at, light * 0.9, isTwin ? TWIN : STRAND));
+    stage.ring(point, alongAt(point), 0.1, isTwin ? TWIN : STRAND, 0.9);
   }
 }
 

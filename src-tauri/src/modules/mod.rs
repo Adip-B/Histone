@@ -3,6 +3,7 @@
 
 pub mod audio_output;
 pub mod git;
+pub mod links;
 pub mod lyrics;
 pub mod network_probe;
 pub mod now_playing;

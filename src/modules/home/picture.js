@@ -105,5 +105,11 @@ export function createPicture({ onCaption = () => {} } = {}) {
     draw();
   }
 
-  return { element: stage.element, resize, start, stop, next, repaint };
+  /** Stops for good. */
+  function close() {
+    stop();
+    stage.close();
+  }
+
+  return { element: stage.element, resize, start, stop, next, repaint, close };
 }

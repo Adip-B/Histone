@@ -9,11 +9,12 @@
 //! ones, so output inside them would take up memory long after it was drawn.
 //!
 //! Tab arrangements and each tab's recent commands are kept in
-//! `terminal_state.json` in the app's data folder.
+//! `terminal_state.json` in the app's data folder, and what was on their screens
+//! next to it, in one file per tab.
 
 use std::collections::HashMap;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,7 +51,9 @@ const QUEUED_READS: usize = 64;
 /// Commands kept per tab.
 const HISTORY_LIMIT: usize = 100;
 const STATE_FILE: &str = "terminal_state.json";
-/// Holds what a zsh reads when it starts in a tab that has a history.
+/// What was on the screens of saved tabs, as text with colors.
+const SCREENS_FOLDER: &str = "screens";
+/// Holds what a zsh reads when it starts in a tab.
 const SHELL_FOLDER: &str = "shell";
 const ZSHENV: &str = include_str!("terminal.zshenv");
 /// Characters of a command that a question shows.
@@ -193,6 +196,10 @@ impl Terminals {
             .collect()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
     /// What runs in the terminals, in front of the prompt or behind it.
     pub fn running(&self) -> Vec<Running> {
         let mut shells: Vec<_> = self
@@ -330,11 +337,11 @@ fn login_shell(shell: &OsString, folder: &Path) -> CommandBuilder {
 }
 
 /// Gives a new zsh the tab's commands, so that the arrow keys find them before
-/// those of other tabs. Other shells only have the History panel.
+/// those of other tabs, and has it say where its prompts are.
 ///
 /// zsh looks for its files in ZDOTDIR. There it finds Histone's `.zshenv`, which
 /// hands over to the user's own files and reads the commands at the first prompt.
-fn remember(
+fn set_up_zsh(
     shell: &mut CommandBuilder,
     folder: &Path,
     id: u32,
@@ -346,12 +353,14 @@ fn remember(
 
     let commands = folder.join(format!("history-{id}"));
     storage::replace(&folder.join(".zshenv"), ZSHENV.as_bytes())?;
-    storage::replace(&commands, &zsh_history(history))?;
+    if !history.is_empty() {
+        storage::replace(&commands, &zsh_history(history))?;
+        shell.env("HISTONE_HISTORY", commands);
+    }
     if let Some(own) = env::var_os("ZDOTDIR") {
         shell.env("HISTONE_ZDOTDIR", own);
     }
     shell.env("ZDOTDIR", folder);
-    shell.env("HISTONE_HISTORY", commands);
     Ok(())
 }
 
@@ -495,6 +504,8 @@ pub struct SavedTab {
     pub cwd: String,
     /// Oldest first, at most [`HISTORY_LIMIT`].
     pub history: Vec<String>,
+    /// The file with what was on its screen. Empty if there was nothing.
+    pub screen: String,
     /// Its place in the arrangement's `groups`, if it belongs to one.
     pub group: Option<usize>,
 }
@@ -605,7 +616,32 @@ fn change_state<T>(
     let mut state = storage::read(&path)?;
     let result = change(&mut state);
     storage::write(&path, &state)?;
+    forget_screens(&storage::path(app, SCREENS_FOLDER)?, &state);
     Ok(result)
+}
+
+/// Removes the screens that no saved tab has any more.
+fn forget_screens(folder: &Path, state: &TerminalPersistedState) {
+    let saved: Vec<_> = state
+        .arrangements
+        .iter()
+        .chain(&state.last_session)
+        .flat_map(|arrangement| &arrangement.tabs)
+        .map(|tab| OsStr::new(&tab.screen))
+        .collect();
+    for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if !saved.contains(&file.file_name().as_os_str()) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
+}
+
+/// The file of a screen. Its name comes from the page, so it can't be a path.
+fn screen_file(app: &AppHandle, screen: &str) -> Result<PathBuf, String> {
+    if screen.is_empty() || !screen.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err(format!("{screen:?} is not a screen"));
+    }
+    Ok(storage::path(app, SCREENS_FOLDER)?.join(screen))
 }
 
 // ---------------------------------------------------------------------------
@@ -637,10 +673,10 @@ pub fn terminal_spawn(
     // Names the tab until the shell sets a title of its own.
     let name = Path::new(&shell).file_name().unwrap_or_default();
     let mut command = login_shell(&shell, &folder);
-    if name == "zsh" && !history.is_empty() {
+    if name == "zsh" {
         // Not worth going without a shell for.
         let _ = storage::path(&app, SHELL_FOLDER)
-            .map(|folder| remember(&mut command, &folder, id, &history));
+            .map(|folder| set_up_zsh(&mut command, &folder, id, &history));
     }
     let child = pty.slave.spawn_command(command).map_err(describe)?;
 
@@ -784,6 +820,30 @@ pub fn terminal_save_last_session(
             state.auto_restore = auto_restore;
         }
     })
+}
+
+/// Keeps what is on a tab's screen, in place of `screen` if that is given. Gives
+/// back its name for [`SavedTab`]. Unless one is saved with it, it is removed again.
+#[tauri::command(async)]
+pub fn terminal_save_screen(
+    app: AppHandle,
+    terminals: State<'_, Terminals>,
+    screen: Option<String>,
+    text: String,
+) -> Result<String, String> {
+    let screen = screen.unwrap_or_else(|| format!("{:x}", since_1970().as_nanos()));
+    let _guard = terminals
+        .state_file
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    storage::replace(&screen_file(&app, &screen)?, text.as_bytes()).map_err(describe)?;
+    Ok(screen)
+}
+
+#[tauri::command(async)]
+pub fn terminal_load_screen(app: AppHandle, screen: String) -> Result<Response, String> {
+    let text = fs::read(screen_file(&app, &screen)?).map_err(describe)?;
+    Ok(Response::new(text))
 }
 
 fn with<T>(
@@ -952,7 +1012,7 @@ mod tests {
         let mut command = login_shell(&"/bin/zsh".into(), &home);
         command.env("HOME", &home);
         command.env_remove("HISTFILE");
-        remember(&mut command, &home.join("shell"), 7, &history).unwrap();
+        set_up_zsh(&mut command, &home.join("shell"), 7, &history).unwrap();
         let mut child = pty.slave.spawn_command(command).unwrap();
         // The output ends with the shell only if nothing else holds this side.
         drop(pty.slave);
@@ -972,12 +1032,15 @@ mod tests {
             assert!(shown.contains(answer), "{answer:?} not in {shown:?}");
         };
 
+        // Each prompt and the start of each command are marked.
+        press("", "\x1b]133;A\x07");
         press("", "[ready]");
         press("\x1b[A", "npm run dev");
         press(
             "\x15fc -ln -9 >list; echo $OWN ${ZDOTDIR-none} $HISTFILE >own; echo do''ne\r",
-            "done",
+            "\x1b]133;C\x07",
         );
+        press("", "done");
         press("exit\r", "exit");
         // It can't finish while its last output waits for a reader.
         let _ = io::copy(&mut reader, &mut io::sink());
@@ -1052,6 +1115,7 @@ mod tests {
             history: (1..=commands)
                 .map(|number| format!("echo {number}"))
                 .collect(),
+            screen: String::new(),
             group: None,
         }
     }
@@ -1114,11 +1178,44 @@ mod tests {
     }
 
     #[test]
+    fn keeps_only_the_screens_of_saved_tabs() {
+        let folder = scratch("screens");
+        for screen in ["1a", "2b", "3c", "4d", "1a.new"] {
+            fs::write(folder.join(screen), "text").unwrap();
+        }
+        let with_screen = |screen: &str| SavedTab {
+            screen: screen.into(),
+            ..tab(1)
+        };
+        let mut state = TerminalPersistedState::default();
+        state.save_arrangement("Work", 0, vec![with_screen("1a"), tab(1)], Vec::new());
+        let tabs = vec![with_screen("3c")];
+        state.last_session = Some(SavedArrangement::new(
+            "a".into(),
+            "A".into(),
+            0,
+            tabs,
+            Vec::new(),
+        ));
+
+        forget_screens(&folder, &state);
+        let mut left: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["1a", "3c"]);
+        forget_screens(&folder.join("missing"), &state);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn reads_a_file_from_before_there_were_groups() {
         let json = r#"{"arrangements":[{"id":"1","name":"Work","active_index":0,
             "tabs":[{"title":"","cwd":"/tmp","history":["ls"]}],"updated_at":5}]}"#;
         let state: TerminalPersistedState = serde_json::from_str(json).unwrap();
         assert_eq!(state.arrangements[0].tabs[0].group, None);
+        assert_eq!(state.arrangements[0].tabs[0].screen, "");
         assert!(state.arrangements[0].groups.is_empty());
     }
 

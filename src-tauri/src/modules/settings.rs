@@ -4,6 +4,7 @@
 //! at once; this file only checks, stores and passes the theme on to macOS, which
 //! draws the window's blur, menus and buttons.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -20,6 +21,8 @@ const DENSITIES: [&str; 2] = ["comfortable", "compact"];
 /// The page adds modules that are missing here, and skips those it doesn't know.
 const MODULES: [&str; 5] = [HOME, "now-playing", "terminal", "system", "network-probe"];
 const HOME: &str = "home";
+/// The size of the Terminal's text, in percent.
+const ZOOM: RangeInclusive<u16> = 70..=200;
 
 /// Fields that a file from an older version lacks get their default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,6 +34,7 @@ pub struct AppSettings {
     compact_sidebar: bool,
     /// The Terminal's tabs down the side instead of across the top.
     vertical_tabs: bool,
+    terminal_zoom: u16,
     /// Album art drawn with characters, and in shades of the accent.
     ascii_artwork: bool,
     tint_artwork: bool,
@@ -47,6 +51,7 @@ impl Default for AppSettings {
             ui_density: DENSITIES[0].into(),
             compact_sidebar: false,
             vertical_tabs: false,
+            terminal_zoom: 100,
             ascii_artwork: false,
             tint_artwork: false,
             module_order: MODULES.map(Into::into).into(),
@@ -67,6 +72,7 @@ impl AppSettings {
         check(&mut self.theme, &THEMES);
         check(&mut self.accent_color, &ACCENTS);
         check(&mut self.ui_density, &DENSITIES);
+        self.terminal_zoom = self.terminal_zoom.clamp(*ZOOM.start(), *ZOOM.end());
         drop_repeated(&mut self.module_order);
         drop_repeated(&mut self.hidden_modules);
         self.with_home()
@@ -176,6 +182,7 @@ mod tests {
                 "uiDensity": "comfortable",
                 "compactSidebar": false,
                 "verticalTabs": false,
+                "terminalZoom": 100,
                 "asciiArtwork": false,
                 "tintArtwork": false,
                 "moduleOrder": ["home", "now-playing", "terminal", "system", "network-probe"],
@@ -194,6 +201,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn keeps_the_text_readable() {
+        let zoom = |percent: u16| parse(json!({ "terminalZoom": percent })).terminal_zoom;
+        assert_eq!([0, 70, 110, 200, 9000].map(zoom), [70, 70, 110, 200, 200]);
     }
 
     #[test]
@@ -247,6 +260,7 @@ mod tests {
             "accentColor": "amber",
             "compactSidebar": true,
             "verticalTabs": true,
+            "terminalZoom": 120,
             "moduleOrder": ["terminal", "home", "now-playing"],
             "hiddenModules": ["system"],
             "defaultModule": "terminal",

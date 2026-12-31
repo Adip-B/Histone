@@ -368,7 +368,7 @@ function glance(show) {
     clearTimeout(next);
     if (document.hidden) return;
     try {
-      snapshot = await invoke('system_get_snapshot', { sortBy, watch: [] });
+      snapshot = await invoke('system_get_snapshot', { sortBy, watch: [], brief: true });
       if (!isOver) tell();
     } catch (error) {
       if (!isOver) show({ text: String(error) });

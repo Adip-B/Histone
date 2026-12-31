@@ -48,16 +48,23 @@
   --amber: #8a5200;
   --mono: #3d3d3d;
 
-  /* The logo, inside the app. */
+  /* The logo as in the app icon, bright on dark. */
   --logo-top: oklch(0.345 calc(0.105 * var(--dye)) var(--hue));
   --logo-bottom: oklch(0.215 calc(0.062 * var(--dye)) var(--hue));
-  --spool-thread-dark: oklch(0.416 calc(0.147 * var(--dye)) var(--hue));
-  --spool-thread-light: oklch(0.750 calc(0.114 * var(--dye)) var(--hue));
-  --spool-thread-ink: oklch(0.285 calc(0.117 * var(--dye)) var(--hue));
-  --spool-core-dark: oklch(0.466 calc(0.154 * var(--dye)) var(--hue-2));
-  --spool-core-light: oklch(0.784 calc(0.126 * var(--dye)) var(--hue-2));
-  --spool-core-ink: oklch(0.401 calc(0.127 * var(--dye)) var(--hue-2));
-  --spool-top: oklch(0.835 calc(0.106 * var(--dye)) var(--hue-2));
+  --logo-thread-dark: oklch(0.527 calc(0.154 * var(--dye)) var(--hue));
+  --logo-thread-light: oklch(0.985 calc(0.012 * var(--dye)) var(--hue));
+  --logo-thread-ink: oklch(0.385 calc(0.134 * var(--dye)) var(--hue));
+  --logo-core-dark: oklch(0.418 calc(0.131 * var(--dye)) var(--hue-2));
+  --logo-core-light: oklch(0.767 calc(0.130 * var(--dye)) var(--hue-2));
+  --logo-core-ink: oklch(0.333 calc(0.110 * var(--dye)) var(--hue-2));
+
+  /* The same DNA on the app's own background: the large logo, and Home. */
+  --dna-thread-dark: oklch(0.416 calc(0.147 * var(--dye)) var(--hue));
+  --dna-thread-light: oklch(0.750 calc(0.114 * var(--dye)) var(--hue));
+  --dna-thread-ink: oklch(0.285 calc(0.117 * var(--dye)) var(--hue));
+  --dna-core-dark: oklch(0.466 calc(0.154 * var(--dye)) var(--hue-2));
+  --dna-core-light: oklch(0.784 calc(0.126 * var(--dye)) var(--hue-2));
+  --dna-core-ink: oklch(0.401 calc(0.127 * var(--dye)) var(--hue-2));
 
   --term-background: oklch(0.965 calc(0.012 * var(--tint)) var(--hue));
   --term-foreground: oklch(0.231 calc(0.051 * var(--tint)) var(--hue));
@@ -144,13 +151,12 @@
     --amber: #f2bd62;
     --mono: #d6d6d6;
 
-    --spool-thread-dark: oklch(0.527 calc(0.154 * var(--dye)) var(--hue));
-    --spool-thread-light: oklch(0.985 calc(0.012 * var(--dye)) var(--hue));
-    --spool-thread-ink: oklch(0.385 calc(0.134 * var(--dye)) var(--hue));
-    --spool-core-dark: oklch(0.418 calc(0.131 * var(--dye)) var(--hue-2));
-    --spool-core-light: oklch(0.767 calc(0.130 * var(--dye)) var(--hue-2));
-    --spool-core-ink: oklch(0.333 calc(0.110 * var(--dye)) var(--hue-2));
-    --spool-top: oklch(0.813 calc(0.122 * var(--dye)) var(--hue-2));
+    --dna-thread-dark: var(--logo-thread-dark);
+    --dna-thread-light: var(--logo-thread-light);
+    --dna-thread-ink: var(--logo-thread-ink);
+    --dna-core-dark: var(--logo-core-dark);
+    --dna-core-light: var(--logo-core-light);
+    --dna-core-ink: var(--logo-core-ink);
 
     --term-background: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
     --term-foreground: oklch(0.912 calc(0.032 * var(--tint)) var(--hue));
@@ -205,13 +211,12 @@
   --amber: #f2bd62;
   --mono: #d6d6d6;
 
-  --spool-thread-dark: oklch(0.527 calc(0.154 * var(--dye)) var(--hue));
-  --spool-thread-light: oklch(0.985 calc(0.012 * var(--dye)) var(--hue));
-  --spool-thread-ink: oklch(0.385 calc(0.134 * var(--dye)) var(--hue));
-  --spool-core-dark: oklch(0.418 calc(0.131 * var(--dye)) var(--hue-2));
-  --spool-core-light: oklch(0.767 calc(0.130 * var(--dye)) var(--hue-2));
-  --spool-core-ink: oklch(0.333 calc(0.110 * var(--dye)) var(--hue-2));
-  --spool-top: oklch(0.813 calc(0.122 * var(--dye)) var(--hue-2));
+  --dna-thread-dark: var(--logo-thread-dark);
+  --dna-thread-light: var(--logo-thread-light);
+  --dna-thread-ink: var(--logo-thread-ink);
+  --dna-core-dark: var(--logo-core-dark);
+  --dna-core-light: var(--logo-core-light);
+  --dna-core-ink: var(--logo-core-ink);
 
   --term-background: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
   --term-foreground: oklch(0.912 calc(0.032 * var(--tint)) var(--hue));

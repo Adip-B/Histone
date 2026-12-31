@@ -6,8 +6,9 @@
 //! second implementation and return it from [`find_bridge`].
 //!
 //! macOS only reports the app that played last. [`Sessions`] remembers the
-//! others, and a second thread asks about each of them every now and then, so
-//! that one that is paused in the background doesn't seem to play forever.
+//! others, and a second thread asks about them every now and then, so that one
+//! that is paused in the background doesn't seem to play forever. Each question
+//! starts a program, so only those are asked whose answer matters right now.
 
 use std::collections::HashMap;
 use std::env;
@@ -15,13 +16,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use super::ports::output_of;
 use crate::guard::guarded;
 
 const UPDATE_EVENT: &str = "now-playing:update";
@@ -140,6 +142,17 @@ pub struct BridgeStatus {
     /// False when the helper has to be installed first.
     pub installed: bool,
     pub reason: Option<String>,
+}
+
+/// How much of this the page shows at the moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Watch {
+    #[default]
+    None,
+    /// The main player only.
+    Main,
+    All,
 }
 
 impl BridgeStatus {
@@ -396,15 +409,41 @@ impl Sessions {
         self.active.as_deref() == Some(app)
     }
 
-    fn background(&self) -> Vec<String> {
-        let mut apps: Vec<_> = self.apps.keys().cloned().collect();
-        apps.retain(|app| !self.is_active(app));
-        apps
+    /// The apps in the background that have to be asked. One that plays can stop
+    /// without macOS saying so. A paused one only matters if it can be seen, as
+    /// macOS does say when it starts to play.
+    fn to_ask(&self, watch: Watch) -> Vec<String> {
+        let shown = match watch {
+            Watch::None => 0,
+            Watch::Main => 1,
+            Watch::All => usize::MAX,
+        };
+        self.in_order()
+            .into_iter()
+            .enumerate()
+            .filter(|(place, (app, now))| !self.is_active(app) && (now.playing || *place < shown))
+            .map(|(_, (app, _))| app.clone())
+            .collect()
+    }
+
+    /// When there is something for `prune` or `drop_artwork` to do.
+    fn next_cleanup(&self) -> Option<u64> {
+        let paused = self.apps.iter().filter(|(_, now)| !now.playing);
+        paused
+            .flat_map(|(app, now)| {
+                let artwork = now.artwork_data.is_some().then_some(ARTWORK_MS);
+                let listing = (!self.is_active(app)).then_some(STALE_MS);
+                [artwork, listing]
+                    .into_iter()
+                    .flatten()
+                    .map(|time| now.last_updated_at + time)
+            })
+            .min()
     }
 
     /// Playing apps come first, the one that started first at the very top.
     /// Paused ones follow, the latest change first.
-    fn snapshot(&self) -> NowPlayingSnapshot {
+    fn in_order(&self) -> Vec<(&String, &NowPlayingState)> {
         let mut apps: Vec<_> = self.apps.iter().collect();
         apps.sort_by_key(|(app, now)| {
             let order = match now.started_playing_at {
@@ -413,10 +452,17 @@ impl Sessions {
             };
             (!now.playing, order, app.as_str())
         });
-        let mut apps = apps.into_iter().map(|(app, now)| NowPlayingState {
-            can_control: self.is_active(app) || SCRIPTABLE_APPS.contains(&app.as_str()),
-            ..now.clone()
-        });
+        apps
+    }
+
+    fn snapshot(&self) -> NowPlayingSnapshot {
+        let mut apps = self
+            .in_order()
+            .into_iter()
+            .map(|(app, now)| NowPlayingState {
+                can_control: self.is_active(app) || SCRIPTABLE_APPS.contains(&app.as_str()),
+                ..now.clone()
+            });
         NowPlayingSnapshot {
             primary: apps.next(),
             secondary: apps.collect(),
@@ -458,6 +504,8 @@ pub struct NowPlaying {
     /// Held while a snapshot is made and sent, so that an older one can't
     /// arrive after a newer one.
     sending: Mutex<()>,
+    /// Wakes the thread that looks after the apps in the background.
+    changed: Condvar,
 }
 
 struct Inner {
@@ -465,6 +513,9 @@ struct Inner {
     status: BridgeStatus,
     child: Option<Child>,
     quitting: bool,
+    watch: Watch,
+    /// More can be seen than a moment ago, so what is known may be old.
+    is_outdated: bool,
 }
 
 impl NowPlaying {
@@ -477,10 +528,45 @@ impl NowPlaying {
             },
             child: None,
             quitting: false,
+            watch: Watch::None,
+            is_outdated: false,
         };
         Self {
             inner: Mutex::new(inner),
             sending: Mutex::new(()),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Tells it how much can be seen from now on.
+    pub fn watch(&self, watch: Watch) {
+        let mut inner = self.lock();
+        inner.is_outdated |= watch > inner.watch;
+        inner.watch = watch;
+        self.changed.notify_one();
+    }
+
+    /// Waits until the apps in the background have to be checked again. Without
+    /// any, that is only when something changes.
+    fn wait(&self) {
+        let poll_at = Instant::now() + BACKGROUND_POLL;
+        let mut inner = self.lock();
+        while !std::mem::take(&mut inner.is_outdated) {
+            let has_questions = !inner.sessions.to_ask(inner.watch).is_empty();
+            let poll = has_questions.then(|| poll_at.saturating_duration_since(Instant::now()));
+            let cleanup = inner.sessions.next_cleanup();
+            let cleanup = cleanup.map(|at| Duration::from_millis(at.saturating_sub(unix_ms())));
+            inner = match poll.into_iter().chain(cleanup).min() {
+                Some(Duration::ZERO) => return,
+                Some(left) => {
+                    let result = self.changed.wait_timeout(inner, left);
+                    result.unwrap_or_else(PoisonError::into_inner).0
+                }
+                None => {
+                    let result = self.changed.wait(inner);
+                    result.unwrap_or_else(PoisonError::into_inner)
+                }
+            };
         }
     }
 
@@ -525,7 +611,7 @@ pub fn start(app: &AppHandle) {
     thread::spawn(move || {
         find_common_apps(&background, launched);
         loop {
-            thread::sleep(BACKGROUND_POLL);
+            background.state::<NowPlaying>().wait();
             check_background(&background);
         }
     });
@@ -585,7 +671,8 @@ fn follow(app: &AppHandle, helper: Command) -> Option<String> {
 fn find_common_apps(app: &AppHandle, launched: u64) {
     let Some(bridge) = find_bridge() else { return };
     let state = app.state::<NowPlaying>();
-    for id in COMMON_APPS {
+    let list = output_of("/usr/bin/lsappinfo", &["list"]).unwrap_or_default();
+    for id in COMMON_APPS.into_iter().filter(|id| may_run(id, &list)) {
         if let Some(Some(now)) = ask(bridge.get(id, true)) {
             state.lock().sessions.discover(id, now, launched);
             publish_sessions(app);
@@ -593,13 +680,20 @@ fn find_common_apps(app: &AppHandle, launched: u64) {
     }
 }
 
+/// Whether an app is in the list from `lsappinfo`. If that has no apps at all,
+/// something is wrong with it, and any app may run.
+fn may_run(app: &str, list: &str) -> bool {
+    !list.contains("bundleID=\"") || list.contains(&format!("bundleID=\"{app}\""))
+}
+
 /// Brings the apps up to date that the helper doesn't report by itself.
 fn check_background(app: &AppHandle) {
     let state = app.state::<NowPlaying>();
     let (mut changed, background) = {
-        let sessions = &mut state.lock().sessions;
-        sessions.drop_artwork(unix_ms());
-        (sessions.prune(unix_ms()), sessions.background())
+        let inner = &mut *state.lock();
+        inner.sessions.drop_artwork(unix_ms());
+        let changed = inner.sessions.prune(unix_ms());
+        (changed, inner.sessions.to_ask(inner.watch))
     };
     if let Some(bridge) = find_bridge() {
         for id in background {
@@ -657,6 +751,7 @@ fn publish_sessions(app: &AppHandle) {
     let state = app.state::<NowPlaying>();
     let _guard = state.sending.lock().unwrap_or_else(PoisonError::into_inner);
     let snapshot = state.lock().sessions.snapshot();
+    state.changed.notify_one();
     let _ = app.emit(UPDATE_EVENT, snapshot);
 }
 
@@ -751,6 +846,12 @@ pub fn get_artwork(state: State<'_, NowPlaying>, bundle_identifier: String) -> O
             .flatten()?
             .artwork()
     })
+}
+
+/// The page says how much of this it shows.
+#[tauri::command]
+pub fn now_playing_watch(state: State<'_, NowPlaying>, watch: Watch) {
+    state.watch(watch);
 }
 
 #[tauri::command]
@@ -1012,6 +1113,7 @@ mod tests {
 
     const MUSIC: &str = "com.apple.Music";
     const CHROME: &str = "com.google.Chrome";
+    const SPOTIFY: &str = "com.spotify.client";
     const VLC: &str = "org.videolan.vlc";
 
     fn report(app: &str, playing: bool) -> NowPlayingState {
@@ -1124,6 +1226,82 @@ mod tests {
         sessions.discover(VLC, report(VLC, true), 1000);
         sessions.discover(MUSIC, report(MUSIC, false), 1000);
         assert_eq!(order(&sessions), [VLC, CHROME, MUSIC]);
+    }
+
+    #[test]
+    fn only_asks_about_apps_that_matter() {
+        let mut sessions = Sessions::default();
+        // Chrome is paused, Spotify plays in the background, Music played last.
+        sessions.receive(report(CHROME, true), 1000);
+        sessions.receive(report(CHROME, false), 2000);
+        sessions.receive(report(SPOTIFY, true), 3000);
+        sessions.receive(report(MUSIC, true), 4000);
+        assert_eq!(sessions.to_ask(Watch::None), [SPOTIFY]);
+        assert_eq!(sessions.to_ask(Watch::Main), [SPOTIFY]);
+        assert_eq!(sessions.to_ask(Watch::All), [SPOTIFY, CHROME]);
+
+        // With everything paused, the last one to change is the main player.
+        sessions.receive(report(MUSIC, false), 5000);
+        sessions.refresh(SPOTIFY, Some(report(SPOTIFY, false)), 6000);
+        assert_eq!(order(&sessions), [SPOTIFY, MUSIC, CHROME]);
+        assert!(sessions.to_ask(Watch::None).is_empty());
+        assert_eq!(sessions.to_ask(Watch::Main), [SPOTIFY]);
+        assert_eq!(sessions.to_ask(Watch::All), [SPOTIFY, CHROME]);
+    }
+
+    #[test]
+    fn knows_when_there_is_something_to_clean_up() {
+        let mut sessions = Sessions::default();
+        assert_eq!(sessions.next_cleanup(), None);
+        sessions.receive(picture(CHROME, true, "AAAA"), 1000);
+        assert_eq!(sessions.next_cleanup(), None);
+        sessions.receive(picture(CHROME, false, "AAAA"), 2000);
+        assert_eq!(sessions.next_cleanup(), Some(2000 + ARTWORK_MS));
+        sessions.drop_artwork(2000 + ARTWORK_MS);
+        // macOS still reports it, so it stays.
+        assert_eq!(sessions.next_cleanup(), None);
+
+        sessions.receive(report(MUSIC, true), 3000);
+        assert_eq!(sessions.next_cleanup(), Some(2000 + STALE_MS));
+        assert!(sessions.prune(2000 + STALE_MS));
+        assert_eq!(sessions.next_cleanup(), None);
+    }
+
+    #[test]
+    fn rests_until_somebody_looks() {
+        let state = NowPlaying::new();
+        let mut sessions = Sessions::default();
+        sessions.receive(report(CHROME, false), unix_ms());
+        sessions.receive(report(MUSIC, true), unix_ms());
+        state.lock().sessions = sessions;
+
+        let (sender, checks) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..2 {
+                    state.wait();
+                    sender.send(Instant::now()).unwrap();
+                }
+            });
+            // Nobody would see the answer.
+            let long = BACKGROUND_POLL + Duration::from_millis(300);
+            assert!(checks.recv_timeout(long).is_err());
+
+            let start = Instant::now();
+            state.watch(Watch::All);
+            let first = checks.recv_timeout(long).unwrap();
+            assert!(first - start < Duration::from_millis(500));
+            let second = checks.recv_timeout(long).unwrap();
+            assert!(second - first >= BACKGROUND_POLL);
+        });
+    }
+
+    #[test]
+    fn finds_running_apps_in_the_list() {
+        let list = " 2) \"Music\" ASN:0x0-0x1b01b:\n    bundleID=\"com.apple.Music\"\n";
+        assert!(may_run(MUSIC, list));
+        assert!(!may_run(CHROME, list));
+        assert!(may_run(CHROME, ""));
     }
 
     #[test]

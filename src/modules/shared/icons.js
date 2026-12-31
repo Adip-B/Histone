@@ -30,7 +30,6 @@ export const ICONS = {
   lyrics: icon('M2 3.75h9M2 8h12M2 12.25h6'),
 
   // Terminal
-  history: icon('M5 2.25h6M5 13.75h6M2.25 5v6M13.75 5v6M7.75 5v3.25H11'),
   ports: icon('M5.25 2v3M10.75 2v3M3 6.25h10M4.25 7.5V10M11.75 7.5V10M5.5 11.25h5M8 12.5V15'),
   workspaces: icon('M3.5 2.75h9M3.5 13.25h9M2.25 4v8M13.75 4v8M3.5 6.25h9M6.75 7.5V12'),
   trash: icon('M2.5 4.25h11M6 2.25h4M4.25 6v6.5M11.75 6v6.5M5.5 13.75h5M8 6.5v5'),

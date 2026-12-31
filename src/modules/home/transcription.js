@@ -151,7 +151,7 @@ function prepare(stage) {
     for (let x = -reach; x < reach; ) {
       const point = strandAt(x, isTemplate);
       const along = toLength(add(point, last, -1));
-      stage.ring(point, along, THICK, (at, light) => {
+      stage.ring(point, along, THICK, owner, 1, (at, light) => {
         spots.set(at, { at, near: stage.nearAt(at), light, owner, beat: x / RISE });
       });
       last = point;
@@ -213,7 +213,7 @@ function drawRna(stage) {
       if (!place) break;
       // Its first base carries a cap.
       const cap = 0.14 * ease(1 - Math.abs(end - along - 0.12) / 0.2);
-      stage.ring(place.point, place.along, 0.12 + cap, (at, light) => stage.put(at, light, COPY));
+      stage.ring(place.point, place.along, 0.12 + cap, COPY);
     }
 
     for (let index = newest; index >= first; index -= 1) {

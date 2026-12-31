@@ -114,9 +114,11 @@ select {
   padding: 0 var(--space-4) var(--space-4);
 }
 
-/* The app's icon, alive. */
-.brand-spool {
+/* The app's icon, in the colors of the accent. */
+.brand-logo {
   flex: none;
+  display: grid;
+  place-items: center;
   width: 40px;
   height: 40px;
   overflow: hidden;
@@ -124,7 +126,7 @@ select {
   background: linear-gradient(var(--logo-top), var(--logo-bottom));
 }
 
-.spool {
+.logo {
   display: block;
 }
 
@@ -430,6 +432,19 @@ select {
   background: var(--hover);
 }
 
+.segments button:disabled {
+  color: var(--text-3);
+  background: none;
+}
+
+/* A value between a minus and a plus. */
+.stepper output {
+  min-width: 7ch;
+  border-left: 1px solid var(--edge);
+  line-height: 22px;
+  text-align: center;
+}
+
 .segments button[aria-pressed='true'] {
   color: var(--text);
   font-weight: 600;
@@ -541,6 +556,9 @@ select {
   display: block;
   width: 100%;
   height: 20px;
+  /* It moves four times a second. Without these, the whole page is painted each time. */
+  contain: strict;
+  will-change: transform;
   appearance: none;
   -webkit-appearance: none;
 }
@@ -887,6 +905,8 @@ select {
 .player-times {
   display: flex;
   justify-content: space-between;
+  height: 1lh;
+  contain: strict; /* For the same reason */
   color: var(--text-2);
 }
 
@@ -1374,6 +1394,53 @@ button.lyrics-line:hover {
   padding: var(--space-3) var(--space-1) var(--space-1) 14px;
 }
 
+/* Above the text, in the corner where it hides the least. */
+.find {
+  position: absolute;
+  z-index: 2;
+  top: var(--space-2);
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 26px);
+  height: 32px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--line);
+  background: var(--popover);
+}
+
+.find:has(.find-field:focus) {
+  border-color: var(--accent);
+}
+
+.find-field {
+  flex: 0 1 20ch;
+  min-width: 0;
+  height: 22px;
+  color: var(--text);
+  caret-color: var(--accent);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.find-field:focus {
+  outline: 0;
+}
+
+.find-field::placeholder {
+  color: var(--text-3);
+}
+
+.find-count {
+  flex: none;
+  min-width: 10ch;
+  padding: 0 1ch;
+  color: var(--text-2);
+  text-align: right;
+  white-space: nowrap;
+}
+
 /* xterm draws its own scroll bar, as wide as the others. It shows up when needed. */
 .terminal-pane .xterm .scrollbar.vertical {
   background: linear-gradient(var(--edge) 0 0) 50% 0 / 1px 100% no-repeat;
@@ -1533,10 +1600,8 @@ button.lyrics-line:hover {
   pointer-events: none;
 }
 
-.welcome .spool {
+.welcome .logo {
   grid-row: 1 / span 2;
-  /* The thread comes from nowhere and leads to nowhere. */
-  mask-image: linear-gradient(90deg, transparent, #000 22% 78%, transparent);
 }
 
 .welcome h3 {
@@ -1559,7 +1624,7 @@ button.lyrics-line:hover {
 
 /* Room for the shortcuts only. */
 @container panes (width < 430px) {
-  .welcome .spool {
+  .welcome .logo {
     display: none;
   }
 }
@@ -1635,6 +1700,20 @@ button.lyrics-line:hover {
 .terminal-branch::after {
   content: ')';
   color: var(--text-3);
+}
+
+/* What a shortcut did, or where a link goes. */
+.terminal-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+}
+
+/* It matters more than the folder, for as long as it is there. */
+.terminal-line:has(.terminal-note:not(:empty)) :is(.terminal-folder, .terminal-branch) {
+  display: none;
 }
 
 .terminal-gap {
@@ -2668,7 +2747,6 @@ button.lyrics-line:hover {
   align-items: center;
 }
 
-/* The row that Return would use is marked, as in fzf. */
 .popover-item {
   flex: 1;
   display: flex;
@@ -2683,10 +2761,6 @@ button.lyrics-line:hover {
   white-space: pre;
 }
 
-.popover-item.is-command {
-  display: block;
-}
-
 .popover-item::before {
   content: '  ';
   flex: none;
@@ -2694,14 +2768,11 @@ button.lyrics-line:hover {
   font-weight: 700;
 }
 
-.popover-row:hover,
-.popover-row:focus-within,
-.popover:has(.prompt input:focus) .is-upwards:not(:hover) .popover-row:last-child {
+.popover-row:is(:hover, :focus-within) {
   background: var(--selected);
 }
 
-.popover-item:is(:hover, :focus)::before,
-.popover:has(.prompt input:focus) .is-upwards:not(:hover) .popover-row:last-child .popover-item::before {
+.popover-item:is(:hover, :focus)::before {
   content: '> ';
 }
 
