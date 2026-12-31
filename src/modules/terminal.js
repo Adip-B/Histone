@@ -571,6 +571,7 @@ function showPorts(ports) {
   }
   groupsOf(tabs).forEach(renderGroup);
   if (tabs.map((tab) => tab.ports).join() !== before) showActive();
+  onGlance?.();
 }
 
 function portsText(ports) {
@@ -928,6 +929,7 @@ function render() {
   groupsOf(tabs).forEach(renderGroup);
   showActive();
   renderStatus();
+  onGlance?.();
 }
 
 /** There may be more tabs than fit. */
@@ -1069,6 +1071,32 @@ function readTheme() {
   );
 }
 
+let onGlance = null; // While Home is on stage
+
+/** For Home: the tabs, and the servers in them. */
+function glance(show) {
+  const count = (number) => `${number} ${number === 1 ? 'tab' : 'tabs'}`;
+  onGlance = () => {
+    const saved = persisted.auto_restore ? (persisted.last_session?.tabs.length ?? 0) : 0;
+    if (!started && saved) show({ text: `${count(saved)} from last time` });
+    else if (!tabs.length) show({ text: 'No tabs open' });
+    else show({ text: count(tabs.length), detail: tabs.flatMap((tab) => tab.ports).map((port) => `:${port}`).join(' ') });
+  };
+  const tell = onGlance;
+  if (!started) loadState().then(() => onGlance === tell && tell());
+  // They are only kept up to date while the Terminal is on stage.
+  const ask = () => {
+    if (tabs.length && !document.hidden) invoke('ports_list').then(showPorts, console.error);
+  };
+  if (tabs.length) tell();
+  document.addEventListener('visibilitychange', ask);
+  ask();
+  return () => {
+    if (onGlance === tell) onGlance = null;
+    document.removeEventListener('visibilitychange', ask);
+  };
+}
+
 export const terminal = {
   id: 'terminal',
   title: 'Terminal',
@@ -1077,4 +1105,5 @@ export const terminal = {
   mount,
   unmount,
   render,
+  glance,
 };

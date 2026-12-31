@@ -36,6 +36,7 @@ let isRunning = false;
 const custom = { target: '', port: '', result: null, error: null, isRunning: false };
 
 let refs = null; // Only while on the stage
+let onGlance = null; // Only while Home is
 
 /* ------------------------------------------------------------- Lifecycle */
 
@@ -79,6 +80,7 @@ async function runAll() {
   }
   isRunning = false;
   render();
+  onGlance?.();
 }
 
 async function runCustom() {
@@ -444,6 +446,27 @@ const shortGuard = (guard) => (guard === 'Custom / Unknown MITM' ? 'Custom CA' :
 const clock = (time) =>
   new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+/** For Home: what the last run found. */
+function glance(show) {
+  const tell = () => {
+    if (isRunning) show({ text: 'Running' });
+    else if (failure) show({ text: failure });
+    else if (!report) show({ text: 'Not run yet' });
+    else {
+      const guards = report.detectedGuards;
+      show({
+        text: guards.length ? `Guard: ${guards.map(shortGuard).join(', ')}` : 'No guard detected',
+        detail: `Last run ${clock(report.finishedAt)}`,
+      });
+    }
+  };
+  onGlance = tell;
+  tell();
+  return () => {
+    onGlance = null;
+  };
+}
+
 export const networkProbe = {
   id: 'network-probe',
   title: 'Network Probe',
@@ -451,4 +474,5 @@ export const networkProbe = {
   mount,
   unmount,
   render,
+  glance,
 };

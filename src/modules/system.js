@@ -10,6 +10,7 @@ import { createKiller, KILL_BUTTON } from './shared/kill.js';
 const { invoke } = window.__TAURI__.core;
 
 const POLL_MS = 2000;
+const GLANCE_MS = 4000;
 const ROWS = 8;
 const GIB = 2 ** 30;
 const MIB = 2 ** 20;
@@ -352,6 +353,39 @@ function describeUptime(seconds) {
   return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
+/** For Home: the numbers that change. */
+function glance(show) {
+  let isOver = false;
+  let next = null;
+  const tell = () => {
+    const { cpu, memory, battery } = snapshot;
+    show({
+      text: `CPU ${percentage(cpu.usagePercent)}, memory ${percentage((memory.usedBytes / memory.totalBytes) * 100)}`,
+      detail: battery ? `Battery ${battery.percent}%` : '',
+    });
+  };
+  const ask = async () => {
+    clearTimeout(next);
+    if (document.hidden) return;
+    try {
+      snapshot = await invoke('system_get_snapshot', { sortBy, watch: [] });
+      if (!isOver) tell();
+    } catch (error) {
+      if (!isOver) show({ text: String(error) });
+    }
+    clearTimeout(next);
+    if (!isOver) next = setTimeout(ask, GLANCE_MS);
+  };
+  if (snapshot) tell();
+  document.addEventListener('visibilitychange', ask);
+  ask();
+  return () => {
+    isOver = true;
+    clearTimeout(next);
+    document.removeEventListener('visibilitychange', ask);
+  };
+}
+
 export const system = {
   id: 'system',
   title: 'System',
@@ -359,4 +393,5 @@ export const system = {
   mount,
   unmount,
   render,
+  glance,
 };

@@ -21,6 +21,7 @@ const CHOICES = {
     ['indigo', 'Indigo'],
     ['emerald', 'Emerald'],
     ['amber', 'Amber'],
+    ['mono', 'Monochrome'],
   ],
   uiDensity: [
     ['comfortable', 'Comfortable'],

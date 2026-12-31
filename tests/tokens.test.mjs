@@ -20,7 +20,7 @@ test('dark looks the same whether macOS or Settings asks for it', () => {
   assert.deepEqual(chosen, system);
 });
 
-const ACCENTS = ['graphite', 'blue', 'indigo', 'emerald', 'amber'];
+const ACCENTS = ['graphite', 'blue', 'indigo', 'emerald', 'amber', 'mono'];
 
 /** The color of `name` with everything that belongs to a theme and an accent, as linear light. */
 function linearRgb(theme, accent, name) {

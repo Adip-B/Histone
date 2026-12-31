@@ -655,6 +655,56 @@ function sourceName(id) {
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
+/** For Home: the main player, with its button. */
+function glance(show) {
+  let isOver = false;
+  let isNews = false; // Newer than any answer still on its way
+  const stops = [];
+  const tell = ({ primary: main }) => {
+    if (isOver) return;
+    if (!main) {
+      show({ text: 'Nothing playing' });
+      return;
+    }
+    const { title, artist, playing, canControl, bundleIdentifier } = main;
+    show({
+      text: title,
+      detail: artist || sourceName(bundleIdentifier),
+      action: canControl && {
+        icon: playing ? ICONS.pause : ICONS.play,
+        label: playing ? 'Pause' : 'Play',
+        run: () => invoke('media_command', { action: 'toggle-play-pause', bundleIdentifier }),
+      },
+    });
+  };
+  const ask = async () => {
+    const [{ available, installed }, playing] = await Promise.all([
+      invoke('get_media_bridge_status'),
+      invoke('get_now_playing'),
+    ]);
+    if (isOver) return;
+    if (!available) show({ text: installed ? "Can't read what's playing" : 'One helper is missing' });
+    else if (!isNews) tell(playing);
+  };
+  for (const [event, handle] of [
+    [
+      'now-playing:update',
+      ({ payload }) => {
+        isNews = true;
+        tell(payload);
+      },
+    ],
+    ['now-playing:status', ask],
+  ]) {
+    listen(event, handle).then((stop) => (isOver ? stop() : stops.push(stop)));
+  }
+  ask();
+  return () => {
+    isOver = true;
+    for (const stop of stops) stop();
+  };
+}
+
 export const nowPlaying = {
   id: 'now-playing',
   title: 'Now Playing',
@@ -662,4 +712,5 @@ export const nowPlaying = {
   mount,
   unmount,
   render,
+  glance,
 };

@@ -10,9 +10,13 @@
 //   unmount  () => void            leave the stage; keep running only what should
 //   render   () => void            draw the current state again
 //   fillsStage  optional; the module brings its own bar and wants all the room
+//   glance   optional; (show) => stop   its line on Home: call show whenever there is
+//            news, until stop is called, with { text, detail, action } where the last
+//            two are optional and an action is { icon, label, run }
 //
 // Its place in the sidebar comes from the settings. New ones appear at the end.
 
+import { createHome } from './modules/home.js';
 import { networkProbe } from './modules/network-probe.js';
 import { nowPlaying } from './modules/now-playing.js';
 import { createSettings } from './modules/settings.js';
@@ -23,7 +27,14 @@ import { createSpool, onWind } from './modules/shared/spool.js';
 import { system } from './modules/system.js';
 import { terminal } from './modules/terminal.js';
 
-const MODULES = [nowPlaying, terminal, system, networkProbe];
+const home = createHome({
+  others: () =>
+    visibleModules(settings)
+      .map((id) => MODULES.find((module) => module.id === id))
+      .filter((module) => module.glance),
+  open: (module) => show(module),
+});
+const MODULES = [home, nowPlaying, terminal, system, networkProbe];
 
 const spoolBox = document.getElementById('brand-spool');
 const list = document.getElementById('module-list');

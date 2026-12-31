@@ -15,10 +15,11 @@ use super::storage;
 const FILE: &str = "settings.json";
 
 const THEMES: [&str; 3] = ["auto", "light", "dark"];
-const ACCENTS: [&str; 5] = ["graphite", "blue", "indigo", "emerald", "amber"];
+const ACCENTS: [&str; 6] = ["graphite", "blue", "indigo", "emerald", "amber", "mono"];
 const DENSITIES: [&str; 2] = ["comfortable", "compact"];
 /// The page adds modules that are missing here, and skips those it doesn't know.
-const MODULES: [&str; 4] = ["now-playing", "terminal", "system", "network-probe"];
+const MODULES: [&str; 5] = [HOME, "now-playing", "terminal", "system", "network-probe"];
+const HOME: &str = "home";
 
 /// Fields that a file from an older version lacks get their default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +69,18 @@ impl AppSettings {
         check(&mut self.ui_density, &DENSITIES);
         drop_repeated(&mut self.module_order);
         drop_repeated(&mut self.hidden_modules);
+        self.with_home()
+    }
+
+    /// Files from before there was a Home page don't name it. It belongs at the top,
+    /// and takes over as the first page from Now Playing, which was that by default.
+    fn with_home(mut self) -> Self {
+        if !self.module_order.iter().any(|id| id == HOME) {
+            self.module_order.insert(0, HOME.into());
+            if self.default_module == "now-playing" {
+                self.default_module = HOME.into();
+            }
+        }
         self
     }
 
@@ -165,9 +178,9 @@ mod tests {
                 "verticalTabs": false,
                 "asciiArtwork": false,
                 "tintArtwork": false,
-                "moduleOrder": ["now-playing", "terminal", "system", "network-probe"],
+                "moduleOrder": ["home", "now-playing", "terminal", "system", "network-probe"],
                 "hiddenModules": [],
-                "defaultModule": "now-playing",
+                "defaultModule": "home",
             })
         );
         assert_eq!(parse(json!({})), AppSettings::default());
@@ -194,7 +207,28 @@ mod tests {
         assert_eq!(settings.theme, "auto");
         assert_eq!(settings.accent_color, "emerald");
         assert_eq!(settings.ui_density, "comfortable");
-        assert_eq!(settings.module_order, ["system", "from-the-future"]);
+        assert_eq!(settings.module_order, ["home", "system", "from-the-future"]);
+    }
+
+    #[test]
+    fn puts_home_first_in_an_older_file() {
+        let old = |default: &str| {
+            parse(json!({ "moduleOrder": ["terminal", "now-playing"], "defaultModule": default }))
+        };
+        assert_eq!(
+            old("now-playing").module_order,
+            ["home", "terminal", "now-playing"]
+        );
+        assert_eq!(old("now-playing").default_module, "home");
+        assert_eq!(old("system").default_module, "system");
+    }
+
+    #[test]
+    fn leaves_home_where_it_was_put() {
+        let order = json!(["terminal", "home", "now-playing"]);
+        let settings = parse(json!({ "moduleOrder": order, "defaultModule": "now-playing" }));
+        assert_eq!(json!(settings.module_order), order);
+        assert_eq!(settings.default_module, "now-playing");
     }
 
     #[test]
@@ -213,7 +247,7 @@ mod tests {
             "accentColor": "amber",
             "compactSidebar": true,
             "verticalTabs": true,
-            "moduleOrder": ["terminal", "now-playing"],
+            "moduleOrder": ["terminal", "home", "now-playing"],
             "hiddenModules": ["system"],
             "defaultModule": "terminal",
         }));

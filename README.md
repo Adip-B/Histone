@@ -1,6 +1,6 @@
 # Histone
 
-A macOS utility hub. Its modules are Now Playing, Terminal, System and Network Probe.
+A macOS utility hub. It opens on a Home page; its modules are Now Playing, Terminal, System and Network Probe.
 
 Built with Tauri 2 and Rust. The interface is plain HTML, CSS and JavaScript with no build step.
 
@@ -21,6 +21,21 @@ Now Playing needs a small helper. Without it, the module shows this hint and pic
 ```bash
 brew install media-control
 ```
+
+## Home
+
+One line for each module: what is playing, with a button to pause it, the open tabs and their ports, processor and memory, and what the last network check found. Click a line to open the module.
+
+The background is drawn with characters. Click its caption at the top right for the next one; Histone remembers which one you had.
+
+- **Transcription:** DNA runs through an RNA polymerase, which opens it and builds RNA along one of its strands. The gene spells histone H4, and every base has its real partner.
+- **DNA helix:** turning slowly, with its phosphates, A and T in one color and C and G in the other.
+- **Enzyme:** sucrase closes around table sugar and cuts it into glucose and fructose with a molecule of water. C, O and H are the real atoms, without most of the hydrogen.
+- **Spliceosome:** U1 to U6 pull the first intron of the beta-globin gene into a loop, cut it out as a lasso and join the exons. The intron is shortened.
+
+It is redrawn 20 times a second, and stops on other pages and while the window is hidden. With Reduce Motion switched on in macOS, it is a still picture. Each scene is a file in `src/modules/home/`; `picture.js` says what a scene needs, and `stage.js` draws.
+
+Another first page can be chosen in Settings, under Open at launch.
 
 ## Now Playing
 
@@ -122,7 +137,7 @@ At the bottom of the sidebar, or ⌘, from anywhere. Every change applies and is
 
 ## Look
 
-`src/styles/tokens.css` has every color. Backgrounds, lines, text and the terminal are all made from `--hue`, so an accent only names its hue and the whole app follows. Red, green and the terminal's own colors stay as they are. A test checks that text is readable with every accent in both themes.
+`src/styles/tokens.css` has every color. Backgrounds, lines, text and the terminal are all made from `--hue`, so an accent only names its hue and the whole app follows. Monochrome takes the hue away. Red, green and the terminal's own colors stay as they are. A test checks that text is readable with every accent in both themes.
 
 The icons are in `src/modules/shared/icons.js`, drawn on a grid of 16 by 16 with straight strokes and square dots. The app icon is DNA wound around a histone, written in A, C, G and T: `src-tauri/icons/icon.svg`, and `icon-small.svg` for 32 pixels and less. The logo in the sidebar is drawn live by `shared/spool.js`.
 

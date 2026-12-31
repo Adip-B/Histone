@@ -12,6 +12,7 @@ const icon = (strokes, solid = '') =>
 
 export const ICONS = {
   // Modules
+  home: icon('m2.25 7.75 5.75-5 5.75 5M3.75 9.25v3M12.25 9.25v3M5 13.25h6', 'M7 8.75h2v2.5H7z'),
   nowPlaying: icon('M6.25 4v8M7.5 3.25h5M13.75 4v6', 'M3 11h2.5v3H3zM10.5 9H13v3h-2.5z'),
   terminal: icon('m2.75 3.75 4.25 4.25-4.25 4.25M8.5 12.25h5'),
   system: icon('M2.75 14V9.5M6.25 14V5M9.75 14V8M13.25 14V2'),

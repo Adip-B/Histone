@@ -653,6 +653,128 @@ select {
   }
 }
 
+/* ------------------------------------------------------------------ Home */
+
+.home {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.home-picture {
+  position: absolute;
+  inset: 0 auto auto 0;
+}
+
+.home-bar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  height: var(--titlebar);
+  padding: 0 var(--space-5);
+}
+
+.home-bar h2 {
+  font-size: var(--size-lead);
+  font-weight: 700;
+}
+
+/* What the picture shows. A click goes on to the next one. */
+.home-caption {
+  overflow: hidden;
+  height: 24px;
+  margin-right: -1ch;
+  padding: 0 1ch;
+  border: 1px solid transparent;
+  color: var(--text-3);
+  font-size: var(--size-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-caption:hover {
+  border-color: var(--edge);
+  color: var(--text);
+  background: var(--ground);
+}
+
+.home-caption:active {
+  border-color: var(--line);
+}
+
+/* Solid, so that the letters behind it don't get between its own. */
+.home-list {
+  flex: none;
+  margin: 0 var(--space-5) var(--space-5);
+  padding: var(--space-2) 0;
+  background: var(--ground);
+}
+
+.home-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.home-open {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 16px 15ch minmax(0, 1fr) minmax(0, auto);
+  align-items: center;
+  column-gap: 10px;
+  min-width: 0;
+  height: calc(var(--row) + 4px);
+  padding: 0 var(--space-4);
+  text-align: left;
+  white-space: nowrap;
+}
+
+/* The button at the end of a line takes its place, not the text. */
+.home-row:has(.terminal-button:not([hidden])) .home-open {
+  padding-right: calc(var(--space-4) + 30px);
+}
+
+.home-row .terminal-button {
+  position: absolute;
+  right: var(--space-4);
+}
+
+.home-row:hover {
+  background: var(--hover);
+}
+
+.home-open .icon {
+  color: var(--text-3);
+}
+
+.home-row:hover .icon {
+  color: var(--text);
+}
+
+.home-name {
+  font-weight: 600;
+}
+
+:is(.home-text, .home-detail) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-text {
+  color: var(--text-2);
+}
+
+.home-detail {
+  color: var(--text-3);
+}
+
 /* ----------------------------------------------------------- Now Playing */
 
 .now-playing {

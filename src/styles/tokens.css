@@ -2,12 +2,13 @@
 
    The page sets three attributes on the root element, as chosen in Settings:
    data-theme    auto, light or dark
-   data-accent   graphite, blue, indigo, emerald or amber
+   data-accent   graphite, blue, indigo, emerald, amber or mono
    data-density  comfortable or compact
 
    Every surface, line and shade of text is a lightness in one hue, --hue, so that an
    accent recolors the whole app instead of standing out from it. --tint says how
-   strong the hue is, --hue-2 is the second color of the logo.
+   strong the hue is, --hue-2 is the second color of the logo, and --dye says how
+   strong both are in there.
 
    The app's own violet and pink are those of the dyes that make cell nuclei visible
    under a microscope, which is where histones are. */
@@ -18,6 +19,7 @@
   --hue: 292;
   --hue-2: 352;
   --tint: 1;
+  --dye: 1;
 
   --text: oklch(0.231 calc(0.051 * var(--tint)) var(--hue));
   --text-2: oklch(0.429 calc(0.051 * var(--tint)) var(--hue));
@@ -44,17 +46,18 @@
   --indigo: #5a43c6;
   --emerald: #0b7050;
   --amber: #8a5200;
+  --mono: #3d3d3d;
 
   /* The logo, inside the app. */
-  --logo-top: oklch(0.345 0.105 var(--hue));
-  --logo-bottom: oklch(0.215 0.062 var(--hue));
-  --spool-thread-dark: oklch(0.416 0.147 var(--hue));
-  --spool-thread-light: oklch(0.750 0.114 var(--hue));
-  --spool-thread-ink: oklch(0.285 0.117 var(--hue));
-  --spool-core-dark: oklch(0.466 0.154 var(--hue-2));
-  --spool-core-light: oklch(0.784 0.126 var(--hue-2));
-  --spool-core-ink: oklch(0.401 0.127 var(--hue-2));
-  --spool-top: oklch(0.835 0.106 var(--hue-2));
+  --logo-top: oklch(0.345 calc(0.105 * var(--dye)) var(--hue));
+  --logo-bottom: oklch(0.215 calc(0.062 * var(--dye)) var(--hue));
+  --spool-thread-dark: oklch(0.416 calc(0.147 * var(--dye)) var(--hue));
+  --spool-thread-light: oklch(0.750 calc(0.114 * var(--dye)) var(--hue));
+  --spool-thread-ink: oklch(0.285 calc(0.117 * var(--dye)) var(--hue));
+  --spool-core-dark: oklch(0.466 calc(0.154 * var(--dye)) var(--hue-2));
+  --spool-core-light: oklch(0.784 calc(0.126 * var(--dye)) var(--hue-2));
+  --spool-core-ink: oklch(0.401 calc(0.127 * var(--dye)) var(--hue-2));
+  --spool-top: oklch(0.835 calc(0.106 * var(--dye)) var(--hue-2));
 
   --term-background: oklch(0.965 calc(0.012 * var(--tint)) var(--hue));
   --term-foreground: oklch(0.231 calc(0.051 * var(--tint)) var(--hue));
@@ -139,14 +142,15 @@
     --indigo: #b3a4ff;
     --emerald: #6ad9ae;
     --amber: #f2bd62;
+    --mono: #d6d6d6;
 
-    --spool-thread-dark: oklch(0.527 0.154 var(--hue));
-    --spool-thread-light: oklch(0.985 0.012 var(--hue));
-    --spool-thread-ink: oklch(0.385 0.134 var(--hue));
-    --spool-core-dark: oklch(0.418 0.131 var(--hue-2));
-    --spool-core-light: oklch(0.767 0.130 var(--hue-2));
-    --spool-core-ink: oklch(0.333 0.110 var(--hue-2));
-    --spool-top: oklch(0.813 0.122 var(--hue-2));
+    --spool-thread-dark: oklch(0.527 calc(0.154 * var(--dye)) var(--hue));
+    --spool-thread-light: oklch(0.985 calc(0.012 * var(--dye)) var(--hue));
+    --spool-thread-ink: oklch(0.385 calc(0.134 * var(--dye)) var(--hue));
+    --spool-core-dark: oklch(0.418 calc(0.131 * var(--dye)) var(--hue-2));
+    --spool-core-light: oklch(0.767 calc(0.130 * var(--dye)) var(--hue-2));
+    --spool-core-ink: oklch(0.333 calc(0.110 * var(--dye)) var(--hue-2));
+    --spool-top: oklch(0.813 calc(0.122 * var(--dye)) var(--hue-2));
 
     --term-background: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
     --term-foreground: oklch(0.912 calc(0.032 * var(--tint)) var(--hue));
@@ -199,14 +203,15 @@
   --indigo: #b3a4ff;
   --emerald: #6ad9ae;
   --amber: #f2bd62;
+  --mono: #d6d6d6;
 
-  --spool-thread-dark: oklch(0.527 0.154 var(--hue));
-  --spool-thread-light: oklch(0.985 0.012 var(--hue));
-  --spool-thread-ink: oklch(0.385 0.134 var(--hue));
-  --spool-core-dark: oklch(0.418 0.131 var(--hue-2));
-  --spool-core-light: oklch(0.767 0.130 var(--hue-2));
-  --spool-core-ink: oklch(0.333 0.110 var(--hue-2));
-  --spool-top: oklch(0.813 0.122 var(--hue-2));
+  --spool-thread-dark: oklch(0.527 calc(0.154 * var(--dye)) var(--hue));
+  --spool-thread-light: oklch(0.985 calc(0.012 * var(--dye)) var(--hue));
+  --spool-thread-ink: oklch(0.385 calc(0.134 * var(--dye)) var(--hue));
+  --spool-core-dark: oklch(0.418 calc(0.131 * var(--dye)) var(--hue-2));
+  --spool-core-light: oklch(0.767 calc(0.130 * var(--dye)) var(--hue-2));
+  --spool-core-ink: oklch(0.333 calc(0.110 * var(--dye)) var(--hue-2));
+  --spool-top: oklch(0.813 calc(0.122 * var(--dye)) var(--hue-2));
 
   --term-background: oklch(0.202 calc(0.041 * var(--tint)) var(--hue));
   --term-foreground: oklch(0.912 calc(0.032 * var(--tint)) var(--hue));
@@ -247,7 +252,7 @@
 
 /* -------------------------------------------------- Chosen in Settings */
 
-:root:is([data-accent='blue'], [data-accent='indigo'], [data-accent='emerald'], [data-accent='amber']) {
+:root:is([data-accent='blue'], [data-accent='indigo'], [data-accent='emerald'], [data-accent='amber'], [data-accent='mono']) {
   --accent-subtle: color-mix(in srgb, var(--accent) 16%, transparent);
   --focus: var(--accent);
   --term-cursor: var(--accent);
@@ -279,6 +284,12 @@
   --hue: 72;
   --hue-2: 32;
   --tint: 0.75;
+}
+
+:root[data-accent='mono'] {
+  --accent: var(--mono);
+  --tint: 0;
+  --dye: 0;
 }
 
 :root[data-density='compact'] {
