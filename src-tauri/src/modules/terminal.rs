@@ -14,12 +14,13 @@
 use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read, Write};
+use std::fs;
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -49,6 +50,9 @@ const QUEUED_READS: usize = 64;
 /// Commands kept per tab.
 const HISTORY_LIMIT: usize = 100;
 const STATE_FILE: &str = "terminal_state.json";
+/// Holds what a zsh reads when it starts in a tab that has a history.
+const SHELL_FOLDER: &str = "shell";
+const ZSHENV: &str = include_str!("terminal.zshenv");
 /// Characters of a command that a question shows.
 const RUNNING_LIMIT: usize = 60;
 
@@ -325,6 +329,54 @@ fn login_shell(shell: &OsString, folder: &Path) -> CommandBuilder {
     command
 }
 
+/// Gives a new zsh the tab's commands, so that the arrow keys find them before
+/// those of other tabs. Other shells only have the History panel.
+///
+/// zsh looks for its files in ZDOTDIR. There it finds Histone's `.zshenv`, which
+/// hands over to the user's own files and reads the commands at the first prompt.
+fn remember(
+    shell: &mut CommandBuilder,
+    folder: &Path,
+    id: u32,
+    history: &[String],
+) -> io::Result<()> {
+    static CLEAN: Once = Once::new();
+    // Shells that never got to a prompt leave their file behind.
+    CLEAN.call_once(|| drop(fs::remove_dir_all(folder)));
+
+    let commands = folder.join(format!("history-{id}"));
+    storage::replace(&folder.join(".zshenv"), ZSHENV.as_bytes())?;
+    storage::replace(&commands, &zsh_history(history))?;
+    if let Some(own) = env::var_os("ZDOTDIR") {
+        shell.env("HISTONE_ZDOTDIR", own);
+    }
+    shell.env("ZDOTDIR", folder);
+    shell.env("HISTONE_HISTORY", commands);
+    Ok(())
+}
+
+/// Commands the way zsh keeps them in a file: a backslash before each line break
+/// inside a command, and bytes that zsh uses itself behind a marker.
+fn zsh_history(commands: &[String]) -> Vec<u8> {
+    const MARKER: u8 = 0x83;
+    let mut file = Vec::new();
+    for command in commands {
+        for byte in command.bytes() {
+            match byte {
+                b'\n' => file.extend(b"\\\n"),
+                0 | MARKER..=0xa2 => file.extend([MARKER, byte ^ 32]),
+                _ => file.push(byte),
+            }
+        }
+        // Or it would seem to go on in the next line.
+        if command.trim_end_matches(' ').ends_with('\\') {
+            file.push(b' ');
+        }
+        file.push(b'\n');
+    }
+    file
+}
+
 /// The folder a process is in at the moment.
 pub fn current_folder(pid: u32) -> Option<String> {
     let output = Command::new("/usr/sbin/lsof")
@@ -569,6 +621,7 @@ pub fn terminal_spawn(
     cols: u16,
     rows: u16,
     cwd: Option<String>,
+    history: Vec<String>,
 ) -> Result<u32, String> {
     let shell = shell_path();
     let folder = cwd
@@ -580,17 +633,20 @@ pub fn terminal_spawn(
         .map_err(describe)?;
     let reader = pty.master.try_clone_reader().map_err(describe)?;
     let writer = pty.master.take_writer().map_err(describe)?;
-    let child = pty
-        .slave
-        .spawn_command(login_shell(&shell, &folder))
-        .map_err(describe)?;
-
     let id = terminals.last_id.fetch_add(1, Ordering::Relaxed) + 1;
+    // Names the tab until the shell sets a title of its own.
+    let name = Path::new(&shell).file_name().unwrap_or_default();
+    let mut command = login_shell(&shell, &folder);
+    if name == "zsh" && !history.is_empty() {
+        // Not worth going without a shell for.
+        let _ = storage::path(&app, SHELL_FOLDER)
+            .map(|folder| remember(&mut command, &folder, id, &history));
+    }
+    let child = pty.slave.spawn_command(command).map_err(describe)?;
+
     let (input, typed) = mpsc::channel();
     let (output, printed) = mpsc::sync_channel(QUEUED_READS);
     let unread = Arc::new(Unread::new());
-    // Names the tab until the shell sets a title of its own.
-    let name = Path::new(&shell).file_name().unwrap_or_default();
     let _ = output.send(format!("\x1b]0;{}\x07", name.to_string_lossy()).into_bytes());
 
     terminals.lock().insert(
@@ -745,7 +801,6 @@ fn with<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn lets_a_program_wait_until_the_page_has_caught_up() {
@@ -876,6 +931,71 @@ mod tests {
         drop(reader);
         session.end();
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_new_shell_knows_the_commands_of_its_tab() {
+        let home = scratch("history");
+        let own = "echo from-another-tab\n";
+        fs::write(home.join(".zsh_history"), own).unwrap();
+        fs::write(home.join(".zshenv"), "OWN=file\n").unwrap();
+        fs::write(home.join(".zshrc"), "PS1='[%D{ready}]'\n").unwrap();
+        let history = [
+            "for i in 1\ndo echo $i\ndone",
+            "echo caf\u{e9} \u{1f3b5} \u{4c3}",
+            "echo \\",
+            "npm run dev",
+        ]
+        .map(String::from);
+
+        let pty = native_pty_system().openpty(size(200, 27)).unwrap();
+        let mut command = login_shell(&"/bin/zsh".into(), &home);
+        command.env("HOME", &home);
+        command.env_remove("HISTFILE");
+        remember(&mut command, &home.join("shell"), 7, &history).unwrap();
+        let mut child = pty.slave.spawn_command(command).unwrap();
+        // The output ends with the shell only if nothing else holds this side.
+        drop(pty.slave);
+        let mut stop = child.clone_killer();
+        let (finished, is_finished) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            let limit = Duration::from_secs(20);
+            if is_finished.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = stop.kill();
+            }
+        });
+        let mut reader = pty.master.try_clone_reader().unwrap();
+        let mut writer = pty.master.take_writer().unwrap();
+        let mut press = |keys: &str, answer: &str| {
+            writer.write_all(keys.as_bytes()).unwrap();
+            let shown = read_until(&mut reader, answer);
+            assert!(shown.contains(answer), "{answer:?} not in {shown:?}");
+        };
+
+        press("", "[ready]");
+        press("\x1b[A", "npm run dev");
+        press(
+            "\x15fc -ln -9 >list; echo $OWN ${ZDOTDIR-none} $HISTFILE >own; echo do''ne\r",
+            "done",
+        );
+        press("exit\r", "exit");
+        // It can't finish while its last output waits for a reader.
+        let _ = io::copy(&mut reader, &mut io::sink());
+        child.wait().unwrap();
+        drop(finished);
+
+        let read = |file: &str| fs::read_to_string(home.join(file)).unwrap();
+        // Line breaks are shown as \n.
+        let expected = format!("{own}{}\n", history.join("\0").replace('\n', "\\n"));
+        assert_eq!(read("list"), expected.replace('\0', "\n"));
+        let shared = home.join(".zsh_history");
+        assert_eq!(read("own"), format!("file none {}\n", shared.display()));
+        // Only what was run here is added to the history that tabs share.
+        let shared = read(".zsh_history");
+        assert!(shared.starts_with(&format!("{own}fc -ln")), "{shared:?}");
+        assert!(!shared.contains("npm run dev"));
+        assert!(!home.join("shell/history-7").exists());
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

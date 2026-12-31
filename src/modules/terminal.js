@@ -215,7 +215,7 @@ async function openTab(
   spawning += 1;
   let id;
   try {
-    id = await invoke('terminal_spawn', { cols, rows, cwd: cwd || null });
+    id = await invoke('terminal_spawn', { cols, rows, cwd: cwd || null, history: tab.history });
   } catch (error) {
     finish(tab, `Could not start a shell: ${error}`);
     return;

@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -31,10 +31,15 @@ pub fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
 
 /// Replaces the file in one step, so quitting halfway can't damage it.
 pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(describe)?;
-    }
     let json = serde_json::to_vec_pretty(value).map_err(describe)?;
+    replace(path, &json).map_err(describe)
+}
+
+/// The same for a file of any kind.
+pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
     let new = path.with_extension("new");
     // Such as commands from the terminal: private, so only the user may read them.
     OpenOptions::new()
@@ -43,9 +48,8 @@ pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
         .truncate(true)
         .mode(0o600)
         .open(&new)
-        .and_then(|mut file| file.write_all(&json))
+        .and_then(|mut file| file.write_all(bytes))
         .and_then(|()| fs::rename(&new, path))
-        .map_err(describe)
 }
 
 pub fn describe(error: impl Display) -> String {

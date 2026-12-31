@@ -77,6 +77,10 @@ Everything is in `~/Library/Application Support/com.local.histone/terminal_state
 
 Each tab is stored with its name, group, folder and latest 100 commands. What was on screen isn't stored, and programs aren't started again.
 
+A tab that comes back also gives its commands to its shell, so ↑ finds them before those of other tabs. That works in zsh, the shell of macOS; in others, they are only in the History panel. zsh doesn't write them to `~/.zsh_history` again. How it is done is in `src-tauri/src/modules/terminal.zshenv`.
+
+A workspace keeps what its tabs had when you saved it. To add newer commands, save it again under the same name.
+
 Some things are left out of the history on purpose: input to running programs, `ssh` sessions and password prompts, and commands that start with a space.
 
 If the file can't be read, it is moved to `terminal_state.damaged.json` and Histone starts fresh.
